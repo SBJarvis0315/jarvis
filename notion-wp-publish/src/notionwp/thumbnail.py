@@ -726,13 +726,24 @@ def find_chromium() -> str:
     if os.environ.get("CHROMIUM_PATH"):
         return os.environ["CHROMIUM_PATH"]
 
-    root = Path(os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "/opt/pw-browsers"))
-    if root.is_dir():
-        for pattern in (
-            "chromium-*/chrome-linux/chrome",
-            "chromium_headless_shell-*/chrome-linux/headless_shell",
-        ):
-            found = sorted(root.glob(pattern))
+    # 클라우드는 /opt/pw-browsers, 맥·리눅스 개인 컴퓨터는 Playwright 기본 캐시 폴더에 깔립니다.
+    roots = [
+        Path(os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "/opt/pw-browsers")),
+        Path.home() / "Library" / "Caches" / "ms-playwright",
+        Path.home() / ".cache" / "ms-playwright",
+    ]
+    patterns = (
+        "chromium-*/chrome-linux/chrome",
+        "chromium_headless_shell-*/chrome-linux/headless_shell",
+        # 맥: 판마다 폴더 이름(chrome-mac, chrome-mac-arm64)과 앱 이름이 다릅니다.
+        "chromium-*/chrome-mac*/*.app/Contents/MacOS/*",
+        "chromium_headless_shell-*/chrome-*mac*/*headless*shell",
+    )
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for pattern in patterns:
+            found = sorted(p for p in root.glob(pattern) if p.is_file() and os.access(p, os.X_OK))
             if found:
                 return str(found[-1])
 
@@ -740,6 +751,10 @@ def find_chromium() -> str:
         path = shutil.which(name)
         if path:
             return path
+
+    mac_chrome = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+    if mac_chrome.is_file():
+        return str(mac_chrome)
 
     raise ThumbnailError(
         "썸네일을 그릴 브라우저를 찾지 못했습니다. "

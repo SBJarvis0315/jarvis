@@ -11,8 +11,9 @@ description: 노션 플래너의 롱폼 행 중 썸네일이 비어 있는 행�
 
 ## 0. 시작 전 확인 — Codex 설치와 ChatGPT 인증
 
-배경 생성은 `gpt-image` 스킬(Codex CLI + ChatGPT 구독 인증)로만 합니다. 클라우드 루틴은
-매번 새 컴퓨터라, 아래 순서로 매 회차 준비합니다(저장소 루트에서).
+배경 생성은 `gpt-image` 스킬(Codex CLI + ChatGPT 구독 인증)로만 합니다. 맥북 로컬 실행
+(`local-runner/mac`)은 처음 설치 때 ChatGPT 로 로그인해 두어 2단계에서 바로 통과합니다.
+클라우드 루틴은 매번 새 컴퓨터라, 아래 순서로 매 회차 준비합니다(저장소 루트에서).
 
 1. Codex 가 없으면 공식 설치기로 설치합니다.
    ```bash
@@ -84,7 +85,7 @@ PYTHONPATH=src python3 -m notionwp.longform_thumb list
 `gpt-image` 스킬의 bridge 로 만듭니다. 출력은 저장소 `generated-images/` (git 이 무시함).
 
 ```bash
-cd /home/user/jarvis   # 저장소 루트
+cd "$(git rev-parse --show-toplevel)"   # 저장소 루트 (클라우드·맥북 공통)
 node .claude/skills/gpt-image/scripts/gpt_image.mjs generate \
   --prompt "<아래 규칙으로 쓴 영어 프롬프트>" \
   --out "generated-images/lt-<페이지ID 앞 8자>.png"
