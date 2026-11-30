@@ -72,6 +72,9 @@ def eligible(props: dict[str, Any], cfg) -> tuple[bool, str]:
         return False, "제목이 아직 템플릿 이름"
     if (props.get(name("thumbnail")) or {}).get("files"):
         return False, "썸네일이 이미 있음"
+    # 숏폼 루틴과 같은 규칙: 이미 게재된 글은 만들지 않습니다.
+    if cfg.notion.status_done and napi.read_select(props.get(name("status"))) == cfg.notion.status_done:
+        return False, f"진행 상황이 '{cfg.notion.status_done}'"
     return True, ""
 
 
