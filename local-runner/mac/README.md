@@ -13,6 +13,24 @@
 | `~/leadgen-automation/secrets.env` | 비밀값 (NOTION_TOKEN, CLAUDE_CODE_OAUTH_TOKEN). 이 맥북에만 둡니다 |
 | `~/leadgen-automation/logs` | 회차별 실행 기록 (30일 보관) |
 
+## 가장 쉬운 방법: 맥북의 Claude 앱에 맡기기
+
+맥북 Claude 앱의 **Code** 탭에서 새 세션을 열고(폴더는 홈 폴더면 됨) 아래 메시지를 그대로 붙여넣습니다.
+설치는 Claude 가 하고, 사람은 승인 버튼과 로그인, 비밀값 두 개 붙여넣기만 합니다.
+
+```text
+리드젠랩 롱폼 썸네일 루틴을 이 맥북에 설치해줘.
+GitHub 저장소 SBJarvis0315/jarvis 를 ~/leadgen-automation/jarvis 에 받고
+(GitHub 로그인이 필요하면 브라우저 승인 방식으로), 그 안의 local-runner/mac/README.md
+「처음 한 번만 하는 설치」대로 setup.sh 까지 진행해줘.
+맥 비밀번호 입력이나 로그인처럼 내가 직접 해야 하는 일만 하나씩 시키고 나머지는 네가 해.
+비밀값(NOTION_TOKEN, CLAUDE_CODE_OAUTH_TOKEN)은 내가 secrets.env 에 직접 넣을 테니
+채팅으로 달라고 하지 말고, 화면에 출력하지도 마.
+끝나면 시험 실행을 하고 logs 기록을 확인해서 결과를 알려줘.
+```
+
+아래는 직접 할 때의 순서입니다(Claude 가 따르는 순서도 이것).
+
 ## 처음 한 번만 하는 설치 (약 20분)
 
 '터미널' 앱을 열고 아래를 순서대로 붙여넣습니다.
