@@ -166,3 +166,36 @@ def test_published_rows_are_skipped_in_both_routines():
     waiting = _row()
     waiting[status] = {"type": "status", "status": {"name": "컨펌 진행 중"}}
     assert eligible(waiting, cfg) == (True, "")
+
+
+def test_fix_style_only_adds_key_and_never_overrides(tmp_path, monkeypatch):
+    import json
+
+    import notionwp.longform_thumb as lt
+
+    f = tmp_path / "고객.json"
+    f.write_text(json.dumps({"client": "고객", "width": 1920, "height": 1080}, ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(lt, "path_for", lambda client: f)
+    assert "card" in lt.fix_style("고객", "card")
+    data = json.loads(f.read_text(encoding="utf-8"))
+    assert data == {"client": "고객", "width": 1920, "height": 1080, "longform_style": "card"}
+    assert lt.fix_style("고객", "card")  # 같은 값은 그대로
+    with pytest.raises(ValueError, match="이미"):
+        lt.fix_style("고객", "ivory")
+
+
+def test_render_cli_refuses_unfixed_client(tmp_path, monkeypatch, capsys):
+    import notionwp.longform_thumb as lt
+
+    monkeypatch.setattr(lt, "fixed_style", lambda client: "")
+    code = lt.main(["render", "--style", "card", "--bg", "x.png", "--line1", "a", "--line2", "b",
+                    "--client", "고객", "--out", str(tmp_path / "o.png")])
+    assert code == 2 and "고정" in capsys.readouterr().err
+
+
+def test_shesmedi_longform_fixed_and_logo_present():
+    from notionwp.longform_thumb import _logo_uri, fixed_style
+
+    assert fixed_style("쉬즈메디병원") == "ivory"
+    assert _logo_uri("쉬즈메디병원").endswith(".png")
+    assert _logo_uri("클리어서울안과").endswith(".png")  # 숏폼은 글자 로고, 롱폼은 이미지 로고
