@@ -93,7 +93,7 @@ def test_text_layer_is_placed_inside_the_safe_band(style, tmp_path):
     m = _re.search(r"\.stage\{position:absolute;left:([\d.]+)px;top:([\d.]+)px;width:(\d+)px;height:(\d+)px;"
                    r"transform-origin:0 0;transform:scale\(([\d.]+)\)", doc)
     left, top, w0, h0, s = (float(v) for v in m.groups())
-    assert (w, h) == (1200, 900) and round(w * scale) == 1920
+    assert (w, h) == (1200, 900) and scale == 1.0  # 숏폼과 같은 저장 크기
     assert top >= 150 - 0.01 and top + h0 * s <= 750 + 0.01
     assert left >= -0.01 and left + w0 * s <= 1200 + 0.01
 
@@ -103,3 +103,46 @@ def test_pilates_longform_style_is_fixed_to_ivory():
 
     assert fixed_style("지혜로운 필라테스") == "ivory"
     assert fixed_style("") == ""
+
+
+# ── 숏폼 썸네일 루틴과 같은 규칙 ─────────────────────────────────────────────
+
+
+def test_upload_name_matches_shortform_slug_rule():
+    from notionwp.longform_thumb import upload_name
+
+    cfg = cfg_with("롱폼")
+    slug_prop = cfg.notion.prop("slug")
+    props = _row()
+    props[slug_prop] = {"type": "rich_text", "rich_text": [{"plain_text": "rituo-side-effects"}]}
+    assert upload_name(props, cfg) == "rituo-side-effects.png"
+    assert upload_name(_row(), cfg) == "thumbnail.png"
+
+
+def test_render_refuses_client_without_design(tmp_path):
+    from notionwp.config import ConfigError
+    from notionwp.longform_thumb import render
+
+    with pytest.raises(ConfigError, match="디자인"):
+        render("card", tmp_path / "bg.png", "a", "b", tmp_path / "o.png", client="없는고객사-테스트")
+
+
+def test_log_writes_one_row_with_longform_stage(monkeypatch):
+    import notionwp.longform_thumb as lt
+
+    written = {}
+
+    class FakeLogger:
+        def __init__(self, cfg, client, notion):
+            written["stage"], written["client"] = cfg.stage, client
+
+        def write(self, outcomes, *, summary=None, duration_min=None):
+            written["summary"] = summary
+
+    cfg = cfg_with("롱폼")
+    monkeypatch.setattr(lt, "_find_cfg", lambda client: (type("S", (), {"notion_token": "x"})(), cfg))
+    monkeypatch.setattr(lt, "NotionClient", lambda *a, **k: None)
+    monkeypatch.setattr("notionwp.runlog.RunLogger", FakeLogger)
+    lt.write_log("제로클리닉", ["리투오 부작용"], ["티타늄::배경 3번 실패"], [])
+    assert written["stage"] == "롱폼 썸네일 생성"
+    assert written["summary"].result == "성공" and written["summary"].count == 1
