@@ -146,3 +146,23 @@ def test_log_writes_one_row_with_longform_stage(monkeypatch):
     lt.write_log("제로클리닉", ["리투오 부작용"], ["티타늄::배경 3번 실패"], [])
     assert written["stage"] == "롱폼 썸네일 생성"
     assert written["summary"].result == "성공" and written["summary"].count == 1
+
+
+def test_published_rows_are_skipped_in_both_routines():
+    from notionwp.thumbnails import eligible as short_eligible
+
+    cfg = cfg_with("숏폼", "롱폼")
+    status = cfg.notion.prop("status")
+    done = _row()
+    done[status] = {"type": "status", "status": {"name": "게재완료"}}
+    ok, reason = eligible(done, cfg)
+    assert not ok and "게재완료" in reason
+
+    short = _row(kind="숏폼")
+    short[status] = {"type": "status", "status": {"name": "게재완료"}}
+    ok, reason = short_eligible(short, cfg, ("숏폼",))
+    assert not ok and "게재완료" in reason
+
+    waiting = _row()
+    waiting[status] = {"type": "status", "status": {"name": "컨펌 진행 중"}}
+    assert eligible(waiting, cfg) == (True, "")
