@@ -93,6 +93,9 @@ def eligible(props: dict[str, Any], cfg) -> tuple[bool, str]:
         return False, "제목이 아직 템플릿 이름"
     if (props.get(name("thumbnail")) or {}).get("files"):
         return False, "썸네일이 이미 있음"
+    # 숏폼 루틴과 같은 규칙: 이미 게재된 글은 만들지 않습니다.
+    if cfg.notion.status_done and napi.read_select(props.get(name("status"))) == cfg.notion.status_done:
+        return False, f"진행 상황이 '{cfg.notion.status_done}'"
     return True, ""
 
 
@@ -102,6 +105,10 @@ def list_targets(client: str = "") -> list[dict[str, str]]:
     for cfg in load_clients(secrets.notion_token, only=client, platform=None):
         if not wants_longform(cfg):
             log.info("건너뜀 [%s]: 설정표 '썸네일' 칸에 롱폼·엔티티 없음", cfg.client)
+            continue
+        if not path_for(cfg.client).exists():
+            # 숏폼 루틴과 같은 규칙: 확정된 디자인(캔버스 크기·로고)이 없으면 만들지 않습니다.
+            log.warning("건너뜀 [%s]: 확정된 썸네일 디자인이 없습니다", cfg.client)
             continue
         log.info("[%s] 대상 유형: %s", cfg.client, ", ".join(types_for(cfg)))
         notion = NotionClient(secrets.notion_token, cfg.notion)
@@ -179,6 +186,12 @@ def _font_faces() -> str:
 def _logo_uri(client: str) -> str:
     if not client:
         return ""
+    # 숏폼 디자인은 운영자 요청으로 글자 로고를 쓰지만 롱폼에는 로고 이미지를 넣는 고객사용.
+    path = path_for(client)
+    if path.exists():
+        name = json.loads(path.read_text(encoding="utf-8")).get("longform_logo") or ""
+        if name and (LOGOS / name).exists():
+            return (LOGOS / name).as_uri()
     design = load_design(client)
     if design and design.logo:
         for ext in ("png", "jpg", "jpeg", "webp", "svg"):
@@ -231,6 +244,23 @@ def canvas_for(client: str) -> tuple[int, int, tuple[float, ...]]:
             crops = tuple(float(r) for r in raw.get("view_crops") or ())
             return w, h, crops
     return 1920, 1080, ()
+
+
+def fix_style(client: str, style: str) -> str:
+    """디자인 파일에 `longform_style` 한 줄만 넣습니다. 이미 다른 틀로 고정돼 있으면 거부합니다."""
+    if style not in STYLES:
+        raise ValueError(f"틀은 {', '.join(STYLES)} 중 하나입니다: {style!r}")
+    path = path_for(client)
+    if not path.exists():
+        raise ConfigError(f"'{client}' 의 확정된 썸네일 디자인이 없습니다")
+    raw_text = path.read_text(encoding="utf-8")
+    raw = json.loads(raw_text)
+    current = raw.get("longform_style") or ""
+    if current and current != style:
+        raise ValueError(f"{client} 은 이미 '{current}' 로 고정돼 있습니다. 바꾸려면 운영자에게 먼저 묻습니다.")
+    raw["longform_style"] = style
+    path.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return f"{client}: 롱폼 틀 '{style}' 고정"
 
 
 def fixed_style(client: str) -> str:
@@ -376,8 +406,8 @@ def build_html(
         + fg_css
     )
     doc = f"<style>{css}</style><div class=c>{bg_html}<div class=stage>{fg_html}</div></div>"
-    # 저장 해상도는 가로 1920 이상이 되게 키웁니다(1200 캔버스 → 1920).
-    return doc, w, h, max(1.0, 1920 / w)
+    # 저장 크기는 숏폼 썸네일과 같게 디자인 파일의 width·height 그대로입니다.
+    return doc, w, h, 1.0
 
 
 def render(style: str, bg: Path, line1: str, line2: str, out: Path, **kw: str) -> Path:
@@ -385,6 +415,9 @@ def render(style: str, bg: Path, line1: str, line2: str, out: Path, **kw: str) -
 
     from .thumbnail import find_chromium
 
+    client = kw.get("client") or ""
+    if client and not path_for(client).exists():
+        raise ConfigError(f"'{client}' 의 확정된 썸네일 디자인이 없습니다")
     # 상대 경로로 받아도 되게 절대 경로로 바꿉니다. as_uri() 는 절대 경로만 받습니다.
     doc, w, h, scale = build_html(style, Path(bg).resolve(), line1, line2, **kw)
     out = Path(out).resolve()
@@ -440,7 +473,13 @@ def crop_previews(file: Path, client: str, out: Path) -> Path:
 # ── 붙이기 ─────────────────────────────────────────────────────────────────
 
 
-def attach(page_id: str, file: Path, client: str) -> None:
+def upload_name(props: dict[str, Any], cfg) -> str:
+    """노션에 올릴 파일 이름. 숏폼 썸네일과 같이 '<슬러그>.png', 슬러그가 없으면 thumbnail.png."""
+    slug = napi.read_text(props.get(cfg.notion.prop("slug"))).strip()
+    return f"{slug or 'thumbnail'}.png"
+
+
+def _find_cfg(client: str):
     secrets = load_secrets()
     configs = load_clients(secrets.notion_token, only=client, platform=None)
     cfg = next((c for c in configs if c.client.strip() == client.strip()), None) or (
@@ -448,6 +487,34 @@ def attach(page_id: str, file: Path, client: str) -> None:
     )
     if cfg is None:
         raise ConfigError(f"설정표에서 '{client}' 고객사를 찾지 못했습니다.")
+    return secrets, cfg
+
+
+def write_log(client: str, made: list[str], skipped: list[str], failed: list[str], minutes: float = 0.0) -> None:
+    """숏폼 썸네일 루틴처럼 고객사 실행 로그 DB 에 한 줄 남깁니다. 단계 이름만 '롱폼 썸네일 생성'."""
+    from dataclasses import replace
+
+    from .runlog import RunLogger
+    from .thumbnails import Outcome, Report
+
+    def split(item: str) -> tuple[str, str]:
+        title, _, reason = item.partition("::")
+        return title.strip(), reason.strip() or "사유 미기재"
+
+    report = Report(client=client)
+    report.outcomes += [Outcome(title=t.strip(), made=True) for t in made]
+    report.outcomes += [Outcome(title=t, skipped=r) for t, r in map(split, skipped)]
+    report.outcomes += [Outcome(title=t, error=r) for t, r in map(split, failed)]
+
+    secrets, cfg = _find_cfg(client)
+    notion = NotionClient(secrets.notion_token, cfg.notion)
+    RunLogger(replace(cfg.run_log, stage="롱폼 썸네일 생성"), cfg.client, notion).write(
+        report.outcomes, summary=report.summarize(), duration_min=minutes or None
+    )
+
+
+def attach(page_id: str, file: Path, client: str) -> None:
+    secrets, cfg = _find_cfg(client)
     notion = NotionClient(secrets.notion_token, cfg.notion)
     # 붙이기 직전에 다시 확인합니다. 그사이 사람이 썸네일을 올렸으면 덮어쓰지 않습니다.
     page = notion._request("GET", f"/pages/{page_id}")
@@ -455,7 +522,7 @@ def attach(page_id: str, file: Path, client: str) -> None:
     if not ok:
         raise ConfigError(f"붙이지 않습니다: {reason}")
     data = Path(file).read_bytes()
-    filename = Path(file).name
+    filename = upload_name(page.get("properties") or {}, cfg)
     upload_id = notion.upload_file(data, filename, "image/png")
     notion.update_page(page_id, {cfg.notion.prop("thumbnail"): napi.write_files([(upload_id, filename)])})
 
@@ -489,6 +556,10 @@ def main(argv: list[str] | None = None) -> int:
     p_render.add_argument("--accent", default="", help="card 분류 표시 색 / ivory 글자색 (#RRGGBB)")
     p_render.add_argument("--out", required=True)
 
+    p_fix = sub.add_parser("fix-style", help="고객사 롱폼 틀을 하나로 고정 (디자인 파일에 longform_style 한 줄만 추가)")
+    p_fix.add_argument("--client", required=True)
+    p_fix.add_argument("--style", required=True, choices=STYLES)
+
     p_crops = sub.add_parser("crops", help="완성본을 사이트가 자르는 비율대로 잘라 본 확인용 그림")
     p_crops.add_argument("--file", required=True)
     p_crops.add_argument("--client", required=True)
@@ -499,12 +570,26 @@ def main(argv: list[str] | None = None) -> int:
     p_attach.add_argument("--file", required=True)
     p_attach.add_argument("--client", required=True)
 
+    p_log = sub.add_parser("log", help="회차 결과를 고객사 실행 로그 DB 에 한 줄 남김 (숏폼 루틴과 같은 로그)")
+    p_log.add_argument("--client", required=True)
+    p_log.add_argument("--made", action="append", default=[], help="붙인 행 제목 (여러 번)")
+    p_log.add_argument("--skipped", action="append", default=[], help="'제목::사유' (여러 번)")
+    p_log.add_argument("--failed", action="append", default=[], help="'제목::사유' (여러 번)")
+    p_log.add_argument("--minutes", type=float, default=0.0)
+
     args = ap.parse_args(argv)
     try:
         if args.cmd == "list":
             print(json.dumps(list_targets(args.client), ensure_ascii=False, indent=2))
+        elif args.cmd == "fix-style":
+            print(fix_style(args.client, args.style))
         elif args.cmd == "render":
-            fixed = fixed_style(args.client)
+            fixed = fixed_style(args.client) if args.client else ""
+            if args.client and not fixed:
+                raise ValueError(
+                    f"{args.client} 은 롱폼 틀이 아직 고정되지 않았습니다. 틀 고정이 원칙이라 "
+                    "먼저 fix-style 로 하나를 골라 고정하세요."
+                )
             style = args.style or fixed
             if not style:
                 raise ValueError("--style 을 주거나 디자인 파일에 longform_style 을 적어 주세요.")
@@ -526,6 +611,9 @@ def main(argv: list[str] | None = None) -> int:
             print(out)
         elif args.cmd == "crops":
             print(crop_previews(Path(args.file), args.client, Path(args.out)))
+        elif args.cmd == "log":
+            write_log(args.client, args.made, args.skipped, args.failed, args.minutes)
+            print("로그를 남겼습니다")
         else:
             attach(args.page, Path(args.file), args.client)
             print("붙였습니다")
