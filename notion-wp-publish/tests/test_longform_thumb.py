@@ -71,6 +71,21 @@ def test_entity_rows_are_eligible_when_the_column_says_so():
     assert not eligible(_row(kind="브랜드 엔티티", thumb=True), cfg)[0]
 
 
+def test_title_is_split_like_shortform_thumbnails():
+    from notionwp.longform_thumb import lines_from_title, wrap_main
+
+    # 물음표 뒤에서 가르고, 긴 큰 제목은 가운데 공백에서 두 줄로
+    assert lines_from_title("법무법인 대세 기업회생파산센터란? 주요 업무와 회생·파산 판단 기준", "ivory") == (
+        "주요 업무와 회생·파산 판단 기준", "법무법인 대세\n기업회생파산센터란?")
+    # 세로줄에서 가름. 짧은 큰 제목은 한 줄 그대로
+    assert lines_from_title("기미 레이저 가격 | 강남 기준 비용 정리", "card") == ("강남 기준 비용 정리", "기미 레이저 가격")
+    # 구분 기호가 없으면 제목 전체가 큰 제목, 윗줄은 고객사명
+    assert lines_from_title("리포머 필라테스란", "ivory", "지혜로운 필라테스") == ("지혜로운 필라테스", "리포머 필라테스란")
+    # 공백이 없으면 나누지 않고, 이미 줄바꿈이 있으면 그대로
+    assert wrap_main("기업회생파산센터소개합니다", 12) == "기업회생파산센터소개합니다"
+    assert wrap_main("앞줄\n뒷줄 아주 긴 제목입니다 정말로", 5) == "앞줄\n뒷줄 아주 긴 제목입니다 정말로"
+
+
 def test_inline_escapes_html_and_bolds_marked_words():
     assert _inline("<b>x</b> **리투오**") == "&lt;b&gt;x&lt;/b&gt; <b>리투오</b>"
     assert _inline("두 줄\\n제목") == "두 줄<br>제목"
