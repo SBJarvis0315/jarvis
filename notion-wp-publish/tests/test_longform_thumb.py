@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from notionwp.longform_thumb import STYLES, _inline, build_html, eligible, safe_box, wants_longform
+from notionwp.longform_thumb import STYLES, _inline, build_html, eligible, safe_box, types_for, wants_longform
 from notionwp.registry import build_config, load_defaults
 
 DEFAULTS = load_defaults()
@@ -38,20 +38,37 @@ def cfg_with(*thumbs):
     return cfg
 
 
-def test_only_clients_with_longform_in_thumbnail_column():
+def test_only_clients_with_longform_or_entity_in_thumbnail_column():
     assert wants_longform(cfg_with("롱폼", "숏폼"))
+    assert wants_longform(cfg_with("브랜드 엔티티"))
     assert not wants_longform(cfg_with("숏폼"))
     assert not wants_longform(cfg_with())
     assert not wants_longform(replace(cfg_with("롱폼"), thumbnail_types=None))
+
+
+def test_types_follow_the_thumbnail_column_but_never_shortform():
+    assert types_for(cfg_with("숏폼", "롱폼")) == ("롱폼",)
+    assert types_for(cfg_with("롱폼", "숏폼", "브랜드 엔티티", "제품 엔티티")) == ("롱폼", "브랜드 엔티티", "제품 엔티티")
+    assert types_for(cfg_with("제품 엔티티")) == ("제품 엔티티",)
+    assert types_for(cfg_with("숏폼")) == ()
 
 
 def test_only_empty_longform_rows_with_real_titles():
     cfg = cfg_with("롱폼")
     assert eligible(_row(), cfg)[0]
     assert not eligible(_row(kind="숏폼"), cfg)[0]
+    # 설정표에 엔티티를 고르지 않은 고객사의 엔티티 행은 대상이 아닙니다.
+    assert not eligible(_row(kind="브랜드 엔티티"), cfg)[0]
     assert not eligible(_row(thumb=True), cfg)[0]
     assert not eligible(_row(title="롱폼 템플릿"), cfg)[0]
     assert not eligible(_row(title=""), cfg)[0]
+
+
+def test_entity_rows_are_eligible_when_the_column_says_so():
+    cfg = cfg_with("롱폼", "브랜드 엔티티")
+    assert eligible(_row(kind="브랜드 엔티티", title="OO의원이란? 진료 철학과 주요 시술"), cfg)[0]
+    assert not eligible(_row(kind="제품 엔티티"), cfg)[0]
+    assert not eligible(_row(kind="브랜드 엔티티", thumb=True), cfg)[0]
 
 
 def test_inline_escapes_html_and_bolds_marked_words():
