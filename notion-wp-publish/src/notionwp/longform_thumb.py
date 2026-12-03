@@ -1,7 +1,8 @@
-"""롱폼 고도화 썸네일 — 실사 배경 위에 정해진 틀로 제목을 얹습니다.
+"""롱폼·엔티티 고도화 썸네일 — 실사 배경 위에 정해진 틀로 제목을 얹습니다.
 
 기존 썸네일 단계(thumbnails.py)는 고객사 디자인 파일 하나로 숏폼 썸네일을 찍어 냅니다.
-이 모듈은 롱폼 전용입니다. 배경 사진은 에이전트가 ChatGPT 구독(gpt-image 스킬)으로
+이 모듈은 롱폼과 엔티티(브랜드 엔티티·제품 엔티티)를 맡습니다. 설정표 '썸네일' 칸에
+그 유형이 고른 고객사만 대상입니다. 배경 사진은 에이전트가 ChatGPT 구독(gpt-image 스킬)으로
 글자 없이 만들고, 글자·로고·효과는 여기서 코드로 얹습니다. 그래서 한글이 깨지지 않고,
 같은 틀이면 늘 같은 자리·크기로 나옵니다.
 
@@ -14,10 +15,14 @@
 
 명령:
 
-    python -m notionwp.longform_thumb list   [--client 이름]
+    python -m notionwp.longform_thumb list   [--client 이름]      (유형이 함께 나옵니다)
+    python -m notionwp.longform_thumb render --style card --bg 배경.png --title "플래너 제목" --out 결과.png
     python -m notionwp.longform_thumb render --style card --bg 배경.png --line1 .. --line2 .. --out 결과.png
     python -m notionwp.longform_thumb attach --page 페이지ID --file 결과.png --client 이름
 
+글자는 숏폼 썸네일과 같은 규칙으로 플래너 제목을 그대로 씁니다(2026-12 운영자 결정):
+구분 기호(| ｜) 또는 물음표·느낌표 뒤에서 갈라 앞토막을 큰 제목(line2), 뒷토막을 윗줄(line1)로.
+`--title` 을 주면 이 규칙대로 알아서 가르고, 큰 제목이 길면 가운데 공백에서 두 줄로 나눕니다.
 제목 줄에 **굵게** 라고 쓰면 그 부분만 더 굵게 나옵니다(클라뷰 틀에서 키워드 강조용).
 """
 
@@ -38,6 +43,7 @@ from .designs import load as load_design
 from .designs import path_for, safe_name
 from .notion_api import NotionClient
 from .registry import load_clients
+from .thumbnail import split_title
 
 log = logging.getLogger(__name__)
 
@@ -46,24 +52,39 @@ FONTS = ROOT / "assets" / "fonts"
 LOGOS = ROOT / "designs" / "logos"
 
 #: 이 루틴이 맡는 플래너 유형이자, 설정표 '썸네일' 칸에서 찾는 값.
+#: 롱폼이 기본이고, 엔티티(브랜드·제품)도 같은 틀로 만듭니다(2026-12 운영자 결정).
 LONGFORM = "롱폼"
+ENTITY_TYPES = ("브랜드 엔티티", "제품 엔티티")
+TYPES = (LONGFORM, *ENTITY_TYPES)
 TEMPLATE_MARK = "템플릿"
 
 STYLES = ("card", "bottomleft", "klavuu", "ivory")
+
+#: 큰 제목이 이 글자 수를 넘으면 가운데 공백에서 두 줄로 나눕니다(틀마다 글자 크기가 달라서 다름).
+MAIN_WRAP = {"card": 12, "bottomleft": 13, "klavuu": 14, "ivory": 12}
 
 
 # ── 대상 행 고르기 ──────────────────────────────────────────────────────────
 
 
+def types_for(cfg) -> tuple[str, ...]:
+    """이 고객사에서 이 루틴이 맡을 유형 — 설정표 '썸네일' 칸에 고른 것 중 롱폼·엔티티.
+
+    칸이 없거나 비면 빈 튜플(하지 않음). 숏폼은 여기 들지 않습니다(기존 썸네일 루틴 몫).
+    """
+    chosen = cfg.thumbnail_types or []
+    return tuple(t for t in TYPES if t in chosen)
+
+
 def wants_longform(cfg) -> bool:
-    """설정표 '썸네일' 칸에 롱폼이 있는 고객사만. 칸이 없거나 비면 하지 않습니다."""
-    return bool(cfg.thumbnail_types) and LONGFORM in cfg.thumbnail_types
+    """설정표 '썸네일' 칸에 이 루틴이 맡을 유형(롱폼·엔티티)이 하나라도 있는 고객사만."""
+    return bool(types_for(cfg))
 
 
 def eligible(props: dict[str, Any], cfg) -> tuple[bool, str]:
     name = cfg.notion.prop
     kind = napi.read_select(props.get(name("type")))
-    if kind != LONGFORM:
+    if kind not in types_for(cfg):
         return False, f"유형이 '{kind or '미지정'}'"
     title = napi.read_text(props.get(name("title"))).strip()
     if not title:
@@ -83,12 +104,13 @@ def list_targets(client: str = "") -> list[dict[str, str]]:
     out: list[dict[str, str]] = []
     for cfg in load_clients(secrets.notion_token, only=client, platform=None):
         if not wants_longform(cfg):
-            log.info("건너뜀 [%s]: 설정표 '썸네일' 칸에 롱폼 없음", cfg.client)
+            log.info("건너뜀 [%s]: 설정표 '썸네일' 칸에 롱폼·엔티티 없음", cfg.client)
             continue
         if not path_for(cfg.client).exists():
             # 숏폼 루틴과 같은 규칙: 확정된 디자인(캔버스 크기·로고)이 없으면 만들지 않습니다.
             log.warning("건너뜀 [%s]: 확정된 썸네일 디자인이 없습니다", cfg.client)
             continue
+        log.info("[%s] 대상 유형: %s", cfg.client, ", ".join(types_for(cfg)))
         notion = NotionClient(secrets.notion_token, cfg.notion)
         for row in notion.query_database(cfg.notion.database_id):
             props = row.get("properties") or {}
@@ -99,11 +121,42 @@ def list_targets(client: str = "") -> list[dict[str, str]]:
                 {
                     "client": cfg.client,
                     "page_id": row.get("id", ""),
+                    "type": napi.read_select(props.get(cfg.notion.prop("type"))),
                     "title": napi.read_text(props.get(cfg.notion.prop("title"))).strip(),
                     "keyword": napi.read_text(props.get(cfg.notion.prop("keywords"))).strip(),
                 }
             )
     return out
+
+
+# ── 글자 정하기 ────────────────────────────────────────────────────────────
+
+
+def wrap_main(text: str, limit: int) -> str:
+    """긴 큰 제목을 가운데에 가장 가까운 공백에서 두 줄로. 이미 줄바꿈이 있거나 공백이 없으면 그대로."""
+    text = (text or "").strip()
+    if "\n" in text or "\\n" in text:
+        return text
+    text = " ".join(text.split())
+    if len(text) <= limit:
+        return text
+    spaces = [i for i, ch in enumerate(text) if ch == " "]
+    if not spaces:
+        return text
+    cut = min(spaces, key=lambda i: abs(i - len(text) / 2))
+    return text[:cut].rstrip() + "\n" + text[cut + 1 :].lstrip()
+
+
+def lines_from_title(title: str, style: str, client: str = "") -> tuple[str, str]:
+    """플래너 제목 → (윗줄, 큰 제목). 숏폼 썸네일(thumbnail.split_title)과 같은 규칙입니다.
+
+        법무법인 대세 기업회생파산센터란? 주요 업무와 회생·파산 판단 기준
+        → 윗줄 '주요 업무와 회생·파산 판단 기준', 큰 제목 '법무법인 대세\n기업회생파산센터란?'
+
+    구분 기호가 없으면 제목 전체가 큰 제목이고 윗줄은 고객사명입니다.
+    """
+    main, sub = split_title(title, client)
+    return sub, wrap_main(main, MAIN_WRAP.get(style, 12))
 
 
 # ── 그리기 ─────────────────────────────────────────────────────────────────
@@ -365,8 +418,9 @@ def render(style: str, bg: Path, line1: str, line2: str, out: Path, **kw: str) -
     client = kw.get("client") or ""
     if client and not path_for(client).exists():
         raise ConfigError(f"'{client}' 의 확정된 썸네일 디자인이 없습니다")
-    doc, w, h, scale = build_html(style, Path(bg), line1, line2, **kw)
-    out = Path(out)
+    # 상대 경로로 받아도 되게 절대 경로로 바꿉니다. as_uri() 는 절대 경로만 받습니다.
+    doc, w, h, scale = build_html(style, Path(bg).resolve(), line1, line2, **kw)
+    out = Path(out).resolve()
     out.parent.mkdir(parents=True, exist_ok=True)
     page_file = out.with_suffix(".html")
     page_file.write_text(f"<!doctype html><meta charset=utf-8>{doc}", encoding="utf-8")
@@ -481,7 +535,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m notionwp.longform_thumb", description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    p_list = sub.add_parser("list", help="썸네일이 필요한 롱폼 행을 JSON 으로 출력")
+    p_list = sub.add_parser("list", help="썸네일이 필요한 롱폼·엔티티 행을 JSON 으로 출력")
     p_list.add_argument("--client", default="")
 
     p_render = sub.add_parser("render", help="배경 사진 위에 틀로 글자를 얹어 PNG 로 저장")
@@ -490,8 +544,12 @@ def main(argv: list[str] | None = None) -> int:
         help="생략하면 디자인 파일의 longform_style. 고정된 고객사에 다른 틀을 주면 거부합니다",
     )
     p_render.add_argument("--bg", required=True)
-    p_render.add_argument("--line1", required=True, help="작은 윗줄")
-    p_render.add_argument("--line2", required=True, help="큰 제목. 두 줄이면 \\n")
+    p_render.add_argument(
+        "--title", default="",
+        help="플래너 제목 그대로. 숏폼 썸네일과 같은 규칙으로 윗줄·큰 제목을 가릅니다(권장)",
+    )
+    p_render.add_argument("--line1", default="", help="작은 윗줄 (--title 대신 직접 지정할 때)")
+    p_render.add_argument("--line2", default="", help="큰 제목. 두 줄이면 \\n (--title 대신 직접 지정할 때)")
     p_render.add_argument("--pill", default="", help="card 틀의 분류 표시")
     p_render.add_argument("--client", default="", help="로고를 가져올 고객사")
     p_render.add_argument("--brand", default="", help="로고 파일이 없을 때 대신 쓸 이름")
@@ -537,8 +595,17 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError("--style 을 주거나 디자인 파일에 longform_style 을 적어 주세요.")
             if fixed and style != fixed:
                 raise ValueError(f"{args.client} 은 롱폼 틀이 '{fixed}' 로 고정돼 있습니다.")
+            if args.title:
+                if args.line1 or args.line2:
+                    raise ValueError("--title 과 --line1/--line2 는 같이 쓸 수 없습니다.")
+                line1, line2 = lines_from_title(args.title, style, args.client)
+                log.info("글자: 윗줄 %r / 큰 제목 %r", line1, line2.replace("\n", " ⏎ "))
+            elif args.line1 and args.line2:
+                line1, line2 = args.line1, args.line2
+            else:
+                raise ValueError("--title 을 주거나 --line1 과 --line2 를 모두 주세요.")
             out = render(
-                style, Path(args.bg), args.line1, args.line2, Path(args.out),
+                style, Path(args.bg), line1, line2, Path(args.out),
                 pill=args.pill, client=args.client, brand=args.brand, accent=args.accent,
             )
             print(out)

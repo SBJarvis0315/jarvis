@@ -201,7 +201,8 @@ def main(argv: list[str] | None = None) -> int:
         metavar="유형",
         help=(
             "--thumbnails 와 함께: 설정표 '썸네일' 칸에 있어도 이 유형은 만들지 않습니다. "
-            "롱폼 전용 썸네일 루틴을 켠 뒤에는 '--exclude-type 롱폼' 으로 돌립니다."
+            "여러 번 쓸 수 있습니다. 롱폼·엔티티 고도화 루틴이 그 유형을 맡으므로 17:00 루틴은 "
+            "롱폼·브랜드 엔티티·제품 엔티티 세 가지를 이 플래그로 뺀 채 돌립니다."
         ),
     )
     parser.add_argument(

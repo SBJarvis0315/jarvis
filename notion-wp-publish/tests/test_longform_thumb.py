@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from notionwp.longform_thumb import STYLES, _inline, build_html, eligible, safe_box, wants_longform
+from notionwp.longform_thumb import STYLES, _inline, build_html, eligible, safe_box, types_for, wants_longform
 from notionwp.registry import build_config, load_defaults
 
 DEFAULTS = load_defaults()
@@ -38,20 +38,52 @@ def cfg_with(*thumbs):
     return cfg
 
 
-def test_only_clients_with_longform_in_thumbnail_column():
+def test_only_clients_with_longform_or_entity_in_thumbnail_column():
     assert wants_longform(cfg_with("롱폼", "숏폼"))
+    assert wants_longform(cfg_with("브랜드 엔티티"))
     assert not wants_longform(cfg_with("숏폼"))
     assert not wants_longform(cfg_with())
     assert not wants_longform(replace(cfg_with("롱폼"), thumbnail_types=None))
+
+
+def test_types_follow_the_thumbnail_column_but_never_shortform():
+    assert types_for(cfg_with("숏폼", "롱폼")) == ("롱폼",)
+    assert types_for(cfg_with("롱폼", "숏폼", "브랜드 엔티티", "제품 엔티티")) == ("롱폼", "브랜드 엔티티", "제품 엔티티")
+    assert types_for(cfg_with("제품 엔티티")) == ("제품 엔티티",)
+    assert types_for(cfg_with("숏폼")) == ()
 
 
 def test_only_empty_longform_rows_with_real_titles():
     cfg = cfg_with("롱폼")
     assert eligible(_row(), cfg)[0]
     assert not eligible(_row(kind="숏폼"), cfg)[0]
+    # 설정표에 엔티티를 고르지 않은 고객사의 엔티티 행은 대상이 아닙니다.
+    assert not eligible(_row(kind="브랜드 엔티티"), cfg)[0]
     assert not eligible(_row(thumb=True), cfg)[0]
     assert not eligible(_row(title="롱폼 템플릿"), cfg)[0]
     assert not eligible(_row(title=""), cfg)[0]
+
+
+def test_entity_rows_are_eligible_when_the_column_says_so():
+    cfg = cfg_with("롱폼", "브랜드 엔티티")
+    assert eligible(_row(kind="브랜드 엔티티", title="OO의원이란? 진료 철학과 주요 시술"), cfg)[0]
+    assert not eligible(_row(kind="제품 엔티티"), cfg)[0]
+    assert not eligible(_row(kind="브랜드 엔티티", thumb=True), cfg)[0]
+
+
+def test_title_is_split_like_shortform_thumbnails():
+    from notionwp.longform_thumb import lines_from_title, wrap_main
+
+    # 물음표 뒤에서 가르고, 긴 큰 제목은 가운데 공백에서 두 줄로
+    assert lines_from_title("법무법인 대세 기업회생파산센터란? 주요 업무와 회생·파산 판단 기준", "ivory") == (
+        "주요 업무와 회생·파산 판단 기준", "법무법인 대세\n기업회생파산센터란?")
+    # 세로줄에서 가름. 짧은 큰 제목은 한 줄 그대로
+    assert lines_from_title("기미 레이저 가격 | 강남 기준 비용 정리", "card") == ("강남 기준 비용 정리", "기미 레이저 가격")
+    # 구분 기호가 없으면 제목 전체가 큰 제목, 윗줄은 고객사명
+    assert lines_from_title("리포머 필라테스란", "ivory", "지혜로운 필라테스") == ("지혜로운 필라테스", "리포머 필라테스란")
+    # 공백이 없으면 나누지 않고, 이미 줄바꿈이 있으면 그대로
+    assert wrap_main("기업회생파산센터소개합니다", 12) == "기업회생파산센터소개합니다"
+    assert wrap_main("앞줄\n뒷줄 아주 긴 제목입니다 정말로", 5) == "앞줄\n뒷줄 아주 긴 제목입니다 정말로"
 
 
 def test_inline_escapes_html_and_bolds_marked_words():
