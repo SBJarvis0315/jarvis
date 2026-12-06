@@ -35,7 +35,7 @@ description: 노션 플래너의 롱폼·엔티티(브랜드·제품) 행 중 �
 ## 1. 대상 행 뽑기
 
 ```bash
-PYTHONPATH=src python3 -m notionwp.longform_thumb list
+PYTHONPATH=src python3 -m notionwp.longform_thumb list --log-empty
 ```
 
 **대상 조건은 숏폼 썸네일 루틴(`wp-thumbnail`)과 똑같고, 유형만 롱폼·엔티티입니다.**
@@ -187,7 +187,8 @@ PYTHONPATH=src python3 -m notionwp.longform_thumb attach --page <페이지ID> --
 ## 6. 실행 로그 남기기 → 보고
 
 숏폼 루틴처럼 **대상 행이 있었던 고객사마다** 실행 로그 DB 에 한 줄 남깁니다(단계 이름 '롱폼 썸네일 생성').
-대상이 0건인 회차는 남기지 않습니다.
+대상이 0건인 고객사는 1단계 `list --log-empty` 가 이미 '대상 없음'으로 남겼으니 따로 남기지 않습니다
+(운영자가 노션에서 맥북 루틴이 매일 실제로 돌았는지 확인하는 기록입니다).
 
 ```bash
 cd notion-wp-publish

@@ -99,7 +99,20 @@ def eligible(props: dict[str, Any], cfg) -> tuple[bool, str]:
     return True, ""
 
 
-def list_targets(client: str = "") -> list[dict[str, str]]:
+def _log_empty(cfg, notion) -> None:
+    """대상이 없던 고객사도 실행 로그에 '대상 없음' 한 줄 — 맥북 루틴이 실제로 돌았는지 노션에서 보이게."""
+    from dataclasses import replace
+
+    from .runlog import RunLogger
+    from .thumbnails import Report
+
+    report = Report(client=cfg.client)
+    RunLogger(replace(cfg.run_log, stage="롱폼 썸네일 생성"), cfg.client, notion).write(
+        report.outcomes, summary=report.summarize()
+    )
+
+
+def list_targets(client: str = "", log_empty: bool = False) -> list[dict[str, str]]:
     secrets = load_secrets()
     out: list[dict[str, str]] = []
     for cfg in load_clients(secrets.notion_token, only=client, platform=None):
@@ -112,11 +125,13 @@ def list_targets(client: str = "") -> list[dict[str, str]]:
             continue
         log.info("[%s] 대상 유형: %s", cfg.client, ", ".join(types_for(cfg)))
         notion = NotionClient(secrets.notion_token, cfg.notion)
+        found = 0
         for row in notion.query_database(cfg.notion.database_id):
             props = row.get("properties") or {}
             ok, _ = eligible(props, cfg)
             if not ok:
                 continue
+            found += 1
             out.append(
                 {
                     "client": cfg.client,
@@ -126,6 +141,11 @@ def list_targets(client: str = "") -> list[dict[str, str]]:
                     "keyword": napi.read_text(props.get(cfg.notion.prop("keywords"))).strip(),
                 }
             )
+        if log_empty and not found:
+            try:
+                _log_empty(cfg, notion)
+            except Exception as exc:  # 로그 실패로 루틴을 멈추지 않습니다
+                log.warning("실행 로그 기록 실패 [%s]: %s", cfg.client, exc)
     return out
 
 
@@ -537,6 +557,8 @@ def main(argv: list[str] | None = None) -> int:
 
     p_list = sub.add_parser("list", help="썸네일이 필요한 롱폼·엔티티 행을 JSON 으로 출력")
     p_list.add_argument("--client", default="")
+    p_list.add_argument("--log-empty", action="store_true",
+                        help="대상이 없는 고객사는 실행 로그에 '대상 없음' 한 줄을 남김 (루틴용)")
 
     p_render = sub.add_parser("render", help="배경 사진 위에 틀로 글자를 얹어 PNG 로 저장")
     p_render.add_argument(
@@ -580,7 +602,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     try:
         if args.cmd == "list":
-            print(json.dumps(list_targets(args.client), ensure_ascii=False, indent=2))
+            print(json.dumps(list_targets(args.client, log_empty=args.log_empty), ensure_ascii=False, indent=2))
         elif args.cmd == "fix-style":
             print(fix_style(args.client, args.style))
         elif args.cmd == "render":

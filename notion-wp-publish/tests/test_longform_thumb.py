@@ -231,3 +231,26 @@ def test_shesmedi_longform_fixed_and_logo_present():
     assert fixed_style("쉬즈메디병원") == "ivory"
     assert _logo_uri("쉬즈메디병원").endswith(".png")
     assert _logo_uri("클리어서울안과").endswith(".png")  # 숏폼은 글자 로고, 롱폼은 이미지 로고
+
+
+def test_list_logs_empty_clients_only_when_asked(monkeypatch):
+    import notionwp.longform_thumb as lt
+
+    cfg = cfg_with("롱폼")
+    logged = []
+
+    class FakeNotion:
+        def __init__(self, *a, **k):
+            pass
+
+        def query_database(self, _id):
+            return [{"id": "p1", "properties": _row(thumb=True)}]  # 썸네일 있음 → 대상 아님
+
+    monkeypatch.setattr(lt, "load_secrets", lambda: type("S", (), {"notion_token": "x"})())
+    monkeypatch.setattr(lt, "load_clients", lambda *a, **k: [cfg])
+    monkeypatch.setattr(lt, "NotionClient", FakeNotion)
+    monkeypatch.setattr(lt, "path_for", lambda c: Path(__file__))  # 디자인 파일이 있는 것처럼
+    monkeypatch.setattr(lt, "_log_empty", lambda c, n: logged.append(c.client))
+
+    assert lt.list_targets() == [] and logged == []
+    assert lt.list_targets(log_empty=True) == [] and logged == [cfg.client]
