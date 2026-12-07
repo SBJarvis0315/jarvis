@@ -52,7 +52,8 @@ class AuthorError(RuntimeError):
 class Choice:
     """고른 작성자와, 사람이 알아야 할 사정(경고)."""
 
-    user_id: int
+    #: None 이면 작성자를 지정하지 않습니다(워드프레스가 로그인 계정으로 올립니다).
+    user_id: int | None
     warning: str = ""
 
 
@@ -92,14 +93,37 @@ def is_work_account(user: dict[str, Any]) -> bool:
     return any(m in text for m in WORK_ACCOUNT_MARKERS)
 
 
+def _users_api_blocked(spec: Author | None, client: str) -> Choice:
+    """사이트 앞단(프록시·보안 플러그인)이 /wp/v2/users 를 막아 둔 경우.
+
+    법무법인 대세(corp.daese.co.kr)는 앞단 nginx 가 사용자 API 를 통째로 404 로 막습니다
+    (글·분류·미디어 API 는 정상). 사용자 목록을 볼 수 없으니, authors/ 파일에 숫자 ID 가
+    있으면 그 ID 를 그대로 쓰고, 없으면 작성자를 지정하지 않고(로그인 계정) 발행을 이어갑니다.
+    """
+    if spec is not None and str(spec.author).strip().isdigit():
+        log.info("[%s] 작성자(지정 ID, 사용자 API 막힘): %s", client, spec.author)
+        return Choice(int(str(spec.author).strip()))
+    warning = (
+        f"'{client}' 사이트가 사용자 API(/wp/v2/users)를 막아 두어 작성자를 고르지 못하고 "
+        "로그인 계정으로 올렸습니다. authors/ 파일에 작성자의 숫자 ID 를 적으면 다음 글부터 그 사람으로 올라갑니다"
+    )
+    log.warning("[%s] %s", client, warning)
+    return Choice(None, warning)
+
+
 def resolve(wp: Any, spec: Author | None, client: str) -> Choice:
     """글에 올릴 작성자. Growth 가 아닌 사용자를 우선하고, 없으면 로그인 계정으로 올립니다.
 
     발행을 시작하기 전에 한 번 부르세요. 지정이 잘못됐거나 쓸 사용자가 없어도 발행은
     멈추지 않습니다. 대신 `Choice.warning` 에 이유가 담기니 실행 로그에 남기세요.
     """
-    me = wp.current_user()
-    users = wp.list_users()
+    try:
+        me = wp.current_user()
+        users = wp.list_users()
+    except Exception as exc:  # noqa: BLE001 - 아래에서 '막힘'만 골라 처리합니다
+        if getattr(exc, "status", None) not in (403, 404):
+            raise
+        return _users_api_blocked(spec, client)
     usable = [u for u in users if not is_work_account(u)]
 
     def listing() -> str:

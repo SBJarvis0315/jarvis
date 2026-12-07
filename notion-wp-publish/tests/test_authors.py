@@ -117,3 +117,51 @@ def test_publisher_does_not_stop_when_only_growth_exists(monkeypatch):
     outcomes = pub.run()
     assert [p["author"] for p in wp.posts.values()] == [2]
     assert any("Growth 로 보입니다" in w for w in outcomes[0].warnings)  # 로그에 경고가 남는다
+
+
+# ── 사용자 API 가 막힌 사이트 (법무법인 대세: 앞단 nginx 가 /wp/v2/users 를 404) ──
+
+
+class _BlockedWP:
+    def current_user(self):
+        from notionwp.wordpress import WordPressError
+
+        raise WordPressError("워드프레스 요청 실패 GET /wp/v2/users/me: 404 Not Found", status=404)
+
+    def list_users(self):  # pragma: no cover - current_user 에서 이미 막힘
+        raise AssertionError
+
+
+def test_blocked_users_api_uses_numeric_author_id():
+    from notionwp.authors import Author, resolve
+
+    choice = resolve(_BlockedWP(), Author(client="대세", author="3"), "대세")
+    assert choice.user_id == 3 and choice.warning == ""
+
+
+def test_blocked_users_api_without_id_publishes_as_login_account_with_warning():
+    from notionwp.authors import Author, resolve
+
+    for spec in (None, Author(client="대세", author="김광수")):
+        choice = resolve(_BlockedWP(), spec, "대세")
+        assert choice.user_id is None and "사용자 API" in choice.warning
+
+
+def test_other_errors_still_stop():
+    import pytest
+
+    from notionwp.authors import resolve
+    from notionwp.wordpress import WordPressError
+
+    class Unauthorized(_BlockedWP):
+        def current_user(self):
+            raise WordPressError("401", status=401)
+
+    with pytest.raises(WordPressError):
+        resolve(Unauthorized(), None, "대세")
+
+
+def test_daese_author_file_points_to_kim():
+    from notionwp.authors import load
+
+    assert load("법무법인 대세").author == "3"

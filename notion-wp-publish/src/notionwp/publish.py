@@ -459,6 +459,7 @@ class Publisher:
         # 글 작성자. 지정이 없거나 작업 계정이면 발행하지 않습니다(authors.py).
         self.author = authors_mod.load(cfg.client)
         self.author_id: int | None = None
+        self.author_resolved = False
         self.author_warning = ""
         # 글 끝 '참고 자료'·'관련 글' 줄에 링크를 거는 규칙. 파일이 없으면 None.
         self.links = load_links(cfg.client)
@@ -495,11 +496,12 @@ class Publisher:
             if not cand.ok:
                 outcomes.append(skipped_outcome(cand))
                 continue
-            if self.author_id is None:
+            if not self.author_resolved:
                 # 글을 만들기 전에 한 번 정합니다. Growth 밖에 없어도 멈추지 않고,
                 # 이유를 경고로 남겨 각 글의 로그에 붙입니다.
                 choice = authors_mod.resolve(self.wp, self.author, self.cfg.client)
                 self.author_id, self.author_warning = choice.user_id, choice.warning
+                self.author_resolved = True
             outcomes.append(self._publish(cand))
 
         # --dry-run 은 아무것도 하지 않았고, --draft 는 공개하지도 노션을 건드리지도
@@ -779,7 +781,8 @@ class Publisher:
                         "slug": slug,
                         "categories": category_ids,
                         "featured_media": thumb.id,
-                        "author": self.author_id,
+                        # 작성자를 못 정한 사이트(사용자 API 막힘)는 기존 작성자를 그대로 둡니다.
+                        **({"author": self.author_id} if self.author_id else {}),
                     },
                     target=target,
                 )
