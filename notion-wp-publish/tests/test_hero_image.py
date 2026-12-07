@@ -105,3 +105,20 @@ def test_longform_body_images_are_unaffected():
     assert len(wp.media) > 1
     thumb_id = post["featured_media"]
     assert f'"id":{thumb_id}' not in post["content"]
+
+
+def test_theme_that_prints_featured_image_skips_body_copy(tmp_path, monkeypatch):
+    # 테마가 대표 이미지를 글 상단에 찍는 고객사는 본문에 또 넣으면 두 번 보입니다.
+    from notionwp import theme
+    from notionwp.designs import safe_name
+
+    (tmp_path / f"{safe_name(HERO.client)}.json").write_text(
+        '{"shows_featured_image": true}', encoding="utf-8"
+    )
+    monkeypatch.setattr(theme, "THEME_DIR", tmp_path)
+
+    wp = _publish(HERO, page_of_type("숏폼", body_images=False))
+    post = _only_post(wp)
+    assert len(wp.media) == 1
+    assert post["featured_media"] == wp.media[0]["id"]
+    assert f'"id":{wp.media[0]["id"]}' not in post["content"]

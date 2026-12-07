@@ -26,6 +26,7 @@ from urllib.parse import unquote, urlparse
 from zoneinfo import ZoneInfo
 
 from . import authors as authors_mod
+from . import theme as theme_mod
 from . import notion_api as napi
 from .config import Config, Secrets, credential_key, wp_credentials
 from .extract import Extracted, extract
@@ -456,6 +457,8 @@ class Publisher:
         self.wp = wp
         self.runlog = RunLogger(cfg.run_log, cfg.client, self.notion)
         self.tail = load_tail(cfg.client)
+        # 테마가 대표 이미지를 글 상단에 직접 찍는 고객사는 본문 맨 위에 또 넣지 않습니다.
+        self.theme_shows_featured = theme_mod.shows_featured_image(cfg.client)
         # 글 작성자. 지정이 없거나 작업 계정이면 발행하지 않습니다(authors.py).
         self.author = authors_mod.load(cfg.client)
         self.author_id: int | None = None
@@ -690,8 +693,11 @@ class Publisher:
                 log.debug("이미지 %d → %s (%s)", n, media.url, placement.alt[:30])
 
             if uses_hero_image(self.cfg, cand.props):
-                uploaded.insert(0, (Placement(index=0, alt=thumb_alt), thumb.id, thumb.url))
-                log.info("썸네일을 본문 맨 위에 재사용합니다 (재업로드 없음)")
+                if self.theme_shows_featured:
+                    log.info("테마가 대표 이미지를 글 상단에 찍으므로 본문 맨 위에는 넣지 않습니다")
+                else:
+                    uploaded.insert(0, (Placement(index=0, alt=thumb_alt), thumb.id, thumb.url))
+                    log.info("썸네일을 본문 맨 위에 재사용합니다 (재업로드 없음)")
 
             for offset, (placement, media_id, media_url) in enumerate(uploaded):
                 body.insert(
