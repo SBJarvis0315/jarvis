@@ -26,8 +26,10 @@ grep -q "Ubuntu" /etc/os-release || fail "Ubuntu 서버용 스크립트입니다
 say "1/9 시간대·기본 패키지"
 timedatectl set-timezone Asia/Seoul
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq
-apt-get install -y -qq git curl ca-certificates xz-utils python3 python3-venv python3-pip gh ufw >/dev/null
+# 새 서버는 처음 몇 분간 자동 보안 업데이트(unattended-upgrades)가 설치 잠금을 잡고 있습니다. 최대 10분 기다립니다.
+APT="apt-get -o DPkg::Lock::Timeout=600"
+$APT update -qq
+$APT install -y -qq git curl ca-certificates xz-utils python3 python3-venv python3-pip gh ufw >/dev/null
 
 say "2/9 방화벽 — SSH 만 열어 둡니다"
 ufw allow OpenSSH >/dev/null
