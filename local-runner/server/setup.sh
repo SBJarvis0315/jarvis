@@ -18,7 +18,9 @@ UNIT="leadgen-longform-thumbnail"
 
 say()  { printf '\n\033[1m▶ %s\033[0m\n' "$*"; }
 fail() { printf '\n\033[31m✖ %s\033[0m\n' "$*"; exit 1; }
-as_user() { sudo -u "$RUN_USER" -H bash -lc "$*"; }
+# 작업 사용자로 실행. 위치를 그 사용자 홈으로 옮깁니다 — root 홈(/root)에 선 채로 실행하면
+# 그 사용자는 들어갈 권한이 없어 Node 의 프로세스 실행이 EACCES 로 실패합니다.
+as_user() { sudo -u "$RUN_USER" -H bash -lc "cd ~ && export PATH=\$HOME/.local/bin:\$PATH && $*"; }
 
 [ "$(id -u)" -eq 0 ] || fail "root 로 실행해 주세요: sudo bash setup.sh"
 grep -q "Ubuntu" /etc/os-release || fail "Ubuntu 서버용 스크립트입니다."
@@ -51,6 +53,8 @@ node --version
 
 say "4/9 작업 전용 사용자($RUN_USER)"
 id "$RUN_USER" >/dev/null 2>&1 || useradd -m -s /bin/bash "$RUN_USER"
+# 접속해서 직접 명령을 칠 때도 claude·codex 가 바로 잡히게
+grep -q 'local/bin' "/home/$RUN_USER/.bashrc" 2>/dev/null || echo 'export PATH="$HOME/.local/bin:$PATH"' >> "/home/$RUN_USER/.bashrc"
 mkdir -p "$LG_HOME/logs" && chown -R "$RUN_USER:$RUN_USER" "$LG_HOME"
 
 say "5/9 GitHub 로그인과 저장소 받기"
