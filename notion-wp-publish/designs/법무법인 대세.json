@@ -4,7 +4,7 @@
   "domain": "daese.co.kr",
   "latin_font": "NataSans",
   "hangul_font": "NotoSansKR",
-  "skeleton": "band",
+  "skeleton": "termcard",
   "width": 1200,
   "height": 675,
   "palette": {
@@ -19,9 +19,13 @@
     "rule": "#DAD4C8",
     "ornament": "#E6EEF2"
   },
-  "note": "2026-12-04 확정. 색은 daese.co.kr 로고(logo_stack.png, 남색 #103850·청록 #105868)와 사이트 기본색 #204B62 에서 정했습니다. 로고가 투명 배경에 진한 색이라 바탕은 따뜻한 아이보리(#F4F1EA)로 옅게 깔고 글자를 남색으로 진하게 둡니다. 블로그(wordpress-1623244-6795659.cloudwaysapps.com, 테마 daese-blog)는 목록 카드 .d-card .d-ph 가 16:9(object-fit: cover), 글 상세 .d-hero-photo 가 16:10 으로 가운데를 잘라 보여 주고 워드프레스가 ds-card 용 800x450 하드 크롭을 만듭니다. 그래서 캔버스 1200x675(16:9), view_crops 는 16:9 와 16:10. 법률 고객사라 롱폼·엔티티 고도화 틀은 ivory 로 고정.",
+  "note": "2026-12-04 확정. 색은 daese.co.kr 로고(logo_stack.png, 남색 #103850·청록 #105868)와 사이트 기본색 #204B62 에서 정했습니다. 로고가 투명 배경에 진한 색이라 바탕은 따뜻한 아이보리(#F4F1EA)로 옅게 깔고 글자를 남색으로 진하게 둡니다. 블로그(wordpress-1623244-6795659.cloudwaysapps.com, 테마 daese-blog)는 목록 카드 .d-card .d-ph 가 16:9(object-fit: cover), 글 상세 .d-hero-photo 가 16:10 으로 가운데를 잘라 보여 주고 워드프레스가 ds-card 용 800x450 하드 크롭을 만듭니다. 그래서 캔버스 1200x675(16:9), view_crops 는 16:9 와 16:10. 법률 고객사라 롱폼·엔티티 고도화 틀은 ivory 로 고정. 2026-12-09: 고객사가 시안 C(위 남색 띠 + 가운데 흰 카드에 메인 키워드)를 골라 숏폼 골격을 band → termcard 로 바꿈. '새로 올라온 글' 칸(.d-item, 가로 200px·거의 정사각형)이 가운데를 잘라 보여 주므로 글자·로고는 전부 가운데 600px 안에 둠.",
   "logo": "법무법인 대세.png",
   "logo_mime": "image/png",
-  "view_crops": [1.7778, 1.6],
-  "longform_style": "ivory"
+  "view_crops": [
+    1.7778,
+    1.6
+  ],
+  "longform_style": "ivory",
+  "label": "기업회생·파산 용어"
 }

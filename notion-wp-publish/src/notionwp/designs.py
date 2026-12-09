@@ -75,6 +75,8 @@ class Design:
     #: 팀이 롱폼을 숏폼과 다른 크기로 만든 경우(클리어톤의원)에 씁니다. 색·서체는 그대로입니다.
     layout_by_type: dict[str, dict[str, float]] = field(default_factory=dict)
     note: str = ""
+    #: termcard 골격의 분류 표시 문구.
+    label: str = ""
 
     def brand(self) -> Brand:
         return Brand(
@@ -84,6 +86,7 @@ class Design:
             color=self.palette.accent,
             logo=self.logo,
             logo_mime=self.logo_mime,
+            label=self.label,
         )
 
     def fonts(self) -> Fonts:
@@ -181,6 +184,7 @@ def load(client: str, directory: Path | None = None) -> Design | None:
         layout_by_type={t: {k: float(x) for k, x in (blk or {}).items()}
                         for t, blk in (raw.get("layout_by_type") or {}).items()},
         note=raw.get("note", ""),
+        label=raw.get("label", ""),
     )
 
 
@@ -209,6 +213,8 @@ def save(design: Design, directory: Path | None = None, *, overwrite: bool = Fal
         "note": design.note,
     }
 
+    if design.label:
+        body["label"] = design.label
     if design.layout:
         body["layout"] = dict(design.layout)
     if design.layout_by_type:

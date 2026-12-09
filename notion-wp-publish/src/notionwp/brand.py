@@ -54,6 +54,8 @@ class Brand:
     color: str = FALLBACK_COLOR
     logo: bytes = b""
     logo_mime: str = "image/png"
+    #: termcard 골격 위쪽 띠의 작은 분류 표시(예: '기업회생·파산 용어'). 다른 골격은 쓰지 않습니다.
+    label: str = ""
 
     @property
     def has_logo(self) -> bool:

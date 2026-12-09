@@ -4,7 +4,8 @@
 얹어 이미지를 찍어냅니다. 사람이 정해줄 것이 없도록 하는 게 목표입니다 —
 색도 로고도 `brand.inspect` 가 알아서 찾고, 못 찾으면 못 찾은 대로 갑니다.
 
-골격이 둘 있습니다. 고객사 디자인 파일의 `skeleton` 이 하나를 고릅니다.
+골격은 band·minimal·card·journal·termcard 가 있고, 고객사 디자인 파일의 `skeleton` 이 하나를 고릅니다.
+termcard 는 위 진한 띠 + 가운데 흰 카드에 메인 키워드 하나(법무법인 대세, 2026-12-09). 아래는 처음 둘의 모양입니다.
 
     band (1200x630)                    minimal (1920x1080)
     ┌──────────────────────────┐       ┌──────────────────────────┐
@@ -624,6 +625,21 @@ body{{font-family:'Latin','Hangul',sans-serif}}
 </script>"""
 
 
+#: termcard 골격 기준 치수(1200x675). 글자는 전부 가로 safe_w 안, 가운데 정렬.
+TERMCARD_HEIGHT = 675
+TERMCARD_LAYOUT = {
+    "band_h": 250,      # 위쪽 진한 띠 높이. 카드가 띠 경계에 걸칩니다
+    "label_y": 92,      # 분류 표시 위치
+    "label_size": 26,
+    "word_size": 116,   # 메인 키워드 시작 크기(길면 줄어듦)
+    "word_min": 60,
+    "safe_w": 600,      # 가운데 정사각형 안의 글자 최대 폭
+    "sub_y": 392,
+    "sub_size": 30,
+    "logo_h": 46,
+    "logo_bottom": 52,
+}
+
 JOURNAL_WIDTH = 1200
 JOURNAL_HEIGHT = 900
 JOURNAL_MIN_MAIN = 48
@@ -712,12 +728,88 @@ body{{font-family:'Latin','Hangul',sans-serif}}
 </script>"""
 
 
+def _termcard_html(
+    main: str,
+    sub: str,
+    brand: Brand,
+    fonts: Fonts,
+    badge: str,
+    width: int,
+    height: int,
+    palette: Palette | None,
+    layout: dict[str, float] | None = None,
+) -> str:
+    """위는 진한 띠, 가운데 흰 카드에 메인 키워드 하나를 크게. 1200x675(16:9) 기준.
+
+    법무법인 대세가 고른 시안 C(2026-12-09). 숏폼은 용어 해설 글이라 문장 대신
+    메인 키워드(`badge`, 없으면 제목 앞토막)를 크게 세웁니다. 블로그가 같은 그림을
+    16:9 카드·16:10 커버·거의 정사각형인 '새로 올라온 글' 칸으로 잘라 보여 주므로,
+    글자·로고는 전부 가운데 정사각형(가로 600px 안쪽)에 둡니다. 띠만 가로 끝까지 깝니다.
+    """
+    p = palette or Palette.derive(brand.color)
+    lay = {**TERMCARD_LAYOUT, **(layout or {})}
+    u = height / TERMCARD_HEIGHT  # 세로 기준. 가로가 넓어져도 가운데 정사각형 안은 같습니다.
+
+    def px(v: float) -> str:
+        return f"{v * u:.2f}px"
+
+    word = badge or main
+    if brand.has_logo:
+        src = f"data:{brand.logo_mime};base64,{base64.b64encode(brand.logo).decode()}"
+        mark = f'<img class="logo" src="{src}">'
+    else:
+        mark = f'<div class="wordmark">{_escape(brand.name)}</div>'
+
+    return f"""<!doctype html><meta charset="utf-8"><style>
+{fonts.faces()}
+*{{margin:0;padding:0;box-sizing:border-box}}
+body{{font-family:'Latin','Hangul',sans-serif}}
+.frame{{position:relative;width:{width}px;height:{height}px;background:{p.background};overflow:hidden}}
+.band{{position:absolute;left:0;right:0;top:0;height:{px(lay['band_h'])};background:{p.title}}}
+.label{{position:absolute;left:0;right:0;top:{px(lay['label_y'])};text-align:center;color:{p.ornament};
+  font-weight:700;font-size:{px(lay['label_size'])};letter-spacing:.22em}}
+.card{{position:absolute;left:50%;top:{px(lay['band_h'])};transform:translate(-50%,-50%);
+  background:#fff;border-radius:{px(14)};box-shadow:0 {px(18)} {px(40)} rgba(20,49,74,.18);
+  padding:{px(30)} {px(56)};max-width:{px(lay['safe_w'])};white-space:nowrap}}
+.word{{color:{p.title};font-weight:700;font-size:{px(lay['word_size'])};line-height:1.1;letter-spacing:-0.03em}}
+.sub{{position:absolute;left:50%;transform:translateX(-50%);top:{px(lay['sub_y'])};width:{px(lay['safe_w'])};
+  text-align:center;color:{p.sub};font-weight:600;font-size:{px(lay['sub_size'])};line-height:1.45;word-break:keep-all}}
+.logo{{position:absolute;left:50%;transform:translateX(-50%);bottom:{px(lay['logo_bottom'])};height:{px(lay['logo_h'])};width:auto}}
+.wordmark{{position:absolute;left:0;right:0;bottom:{px(lay['logo_bottom'])};text-align:center;color:{p.brand};
+  font-weight:700;font-size:{px(26)}}}
+</style>
+<div class="frame">
+  <div class="band"></div>
+  {f'<div class="label">{_escape(brand.label)}</div>' if brand.label else ''}
+  <div class="card" id="c"><div class="word" id="w">{_escape(word)}</div></div>
+  {f'<div class="sub" id="s">{_escape(sub)}</div>' if sub else ''}
+  {mark}
+</div>
+<script>
+// 키워드가 길어 카드가 안전 폭을 넘으면 들어올 때까지 글자를 줄입니다.
+(function () {{
+  const c = document.getElementById('c'), w = document.getElementById('w');
+  let size = {lay['word_size'] * u:.2f};
+  const floor = {lay['word_min'] * u:.2f}, max = {lay['safe_w'] * u:.2f};
+  while (c.scrollWidth > max + 1 && size > floor) {{ size -= 2; w.style.fontSize = size + 'px'; }}
+  // 부제가 두 줄을 넘으면 줄입니다.
+  const s = document.getElementById('s');
+  if (s) {{
+    let ss = {lay['sub_size'] * u:.2f};
+    const line = () => parseFloat(getComputedStyle(s).lineHeight);
+    while (s.scrollHeight > line() * 2 + 2 && ss > {20 * u:.2f}) {{ ss -= 1; s.style.fontSize = ss + 'px'; }}
+  }}
+}})();
+</script>"""
+
+
 #: 쓸 수 있는 골격. 고객사 디자인 파일의 `skeleton` 값이 여기서 하나를 고릅니다.
 SKELETONS = {
     "band": _band_html,
     "minimal": _minimal_html,
     "card": _card_html,
     "journal": _journal_html,
+    "termcard": _termcard_html,
 }
 
 
