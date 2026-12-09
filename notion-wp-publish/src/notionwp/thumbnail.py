@@ -625,19 +625,23 @@ body{{font-family:'Latin','Hangul',sans-serif}}
 </script>"""
 
 
-#: termcard 골격 기준 치수(1200x675). 글자는 전부 가로 safe_w 안, 가운데 정렬.
-TERMCARD_HEIGHT = 675
-TERMCARD_LAYOUT = {
-    "band_h": 250,      # 위쪽 진한 띠 높이. 카드가 띠 경계에 걸칩니다
-    "label_y": 92,      # 분류 표시 위치
+#: 용어 카드 3종(A·B·C) 공통 기준 치수. 1200x675 캔버스 기준이고, 모든 요소를 캔버스
+#: **가운데를 기준으로** 놓습니다(dy = 세로 중앙에서의 거리). 캔버스 크기가 달라져도
+#: 내용 덩어리(가로 safe_w · 세로 약 530px)가 가운데에 그대로 있어, 사이트가 16:9·16:10·
+#: 정사각형·2:1 어느 쪽으로 잘라 보여 줘도 글자·로고가 살아남습니다.
+TERM_BASE_W, TERM_BASE_H = 1200, 675
+TERM_LAYOUT = {
+    "safe_w": 600,      # 글자·카드 최대 폭(가운데 정사각형 안)
     "label_size": 26,
-    "word_size": 116,   # 메인 키워드 시작 크기(길면 줄어듦)
+    "word_size": 116,   # 메인 키워드 시작 크기(길면 들어올 때까지 줄임)
     "word_min": 60,
-    "safe_w": 600,      # 가운데 정사각형 안의 글자 최대 폭
-    "sub_y": 392,
     "sub_size": 30,
     "logo_h": 46,
-    "logo_bottom": 52,
+    # 세로 중앙(cy) 기준 위치
+    "label_dy": -245.5, # 분류 표시 윗변
+    "word_dy": -87.5,   # 키워드(카드) 중심
+    "sub_dy": 54.5,     # 부제 윗변
+    "logo_dy": 239.5,   # 로고 윗변
 }
 
 JOURNAL_WIDTH = 1200
@@ -728,7 +732,12 @@ body{{font-family:'Latin','Hangul',sans-serif}}
 </script>"""
 
 
-def _termcard_html(
+#: 용어 카드 템플릿 3종. 신규 고객사 숏폼은 이 셋 중 하나만 쓰고 색·로고·분류 문구만 바꿉니다.
+TERM_TEMPLATES = {"A": "termnavy", "B": "termframe", "C": "termcard"}
+
+
+def _term_html(
+    variant: str,
     main: str,
     sub: str,
     brand: Brand,
@@ -737,62 +746,99 @@ def _termcard_html(
     width: int,
     height: int,
     palette: Palette | None,
-    layout: dict[str, float] | None = None,
+    layout: dict[str, float] | None,
 ) -> str:
-    """위는 진한 띠, 가운데 흰 카드에 메인 키워드 하나를 크게. 1200x675(16:9) 기준.
+    """용어 카드 공통 조판. variant: 'navy'(A) · 'frame'(B) · 'card'(C).
 
-    법무법인 대세가 고른 시안 C(2026-12-09). 숏폼은 용어 해설 글이라 문장 대신
-    메인 키워드(`badge`, 없으면 제목 앞토막)를 크게 세웁니다. 블로그가 같은 그림을
-    16:9 카드·16:10 커버·거의 정사각형인 '새로 올라온 글' 칸으로 잘라 보여 주므로,
-    글자·로고는 전부 가운데 정사각형(가로 600px 안쪽)에 둡니다. 띠만 가로 끝까지 깝니다.
+    숏폼은 용어 해설 글이라 문장 대신 메인 키워드(`badge`, 없으면 제목 앞토막)를 크게
+    세웁니다. 글자·로고는 전부 가운데 safe_w 안에 두고, 세로도 중앙 기준으로 놓습니다.
+      A navy  — 진한 바탕 전체, 흰 키워드, 짧은 강조선. 로고는 흰색으로 바꿔 얹음
+      B frame — 밝은 바탕에 이중 테두리, 분류 표시는 알약 모양, 진한 키워드
+      C card  — 위쪽 진한 띠 + 띠 경계에 걸친 흰 카드 안 키워드 (법무법인 대세, 2026-12-09)
     """
     p = palette or Palette.derive(brand.color)
-    lay = {**TERMCARD_LAYOUT, **(layout or {})}
-    u = height / TERMCARD_HEIGHT  # 세로 기준. 가로가 넓어져도 가운데 정사각형 안은 같습니다.
+    lay = {**TERM_LAYOUT, **(layout or {})}
+    u = min(width / TERM_BASE_W, height / TERM_BASE_H)
+    cy = height / 2
 
     def px(v: float) -> str:
         return f"{v * u:.2f}px"
 
+    def at(dy: float) -> str:
+        return f"{cy + dy * u:.2f}px"
+
     word = badge or main
+    dark = variant == "navy"
+    bg = p.title if dark else p.background
+    word_color = "#FFFFFF" if dark else p.title
+    sub_color = "rgba(255,255,255,.78)" if dark else p.sub
+    label_color = p.ornament if variant in ("navy", "card") else p.pill_fg
+
     if brand.has_logo:
         src = f"data:{brand.logo_mime};base64,{base64.b64encode(brand.logo).decode()}"
-        mark = f'<img class="logo" src="{src}">'
+        # 진한 바탕에는 로고를 흰색 실루엣으로 바꿔 얹습니다(색 로고가 묻히지 않게).
+        filt = "filter:brightness(0) invert(1);opacity:.92;" if dark else ""
+        mark = f'<img class="logo" src="{src}" style="{filt}">'
     else:
         mark = f'<div class="wordmark">{_escape(brand.name)}</div>'
+
+    deco = ""
+    if variant == "card":
+        deco = f'<div class="band" style="height:{at(lay["word_dy"])}"></div>'
+    elif variant == "frame":
+        deco = (f'<div class="fr1"></div><div class="fr2"></div>')
+    elif variant == "navy":
+        deco = '<div class="fr3"></div>'
+
+    word_box = (
+        f'<div class="card" id="c"><div class="word" id="w">{_escape(word)}</div></div>'
+        if variant == "card"
+        else f'<div class="plain" id="c"><div class="word" id="w">{_escape(word)}</div></div>'
+    )
+    label_html = ""
+    if brand.label:
+        cls = "label pill" if variant == "frame" else "label"
+        label_html = f'<div class="{cls}"><span>{_escape(brand.label)}</span></div>'
+    rule_html = '<div class="rule"></div>' if variant == "navy" else ""
 
     return f"""<!doctype html><meta charset="utf-8"><style>
 {fonts.faces()}
 *{{margin:0;padding:0;box-sizing:border-box}}
 body{{font-family:'Latin','Hangul',sans-serif}}
-.frame{{position:relative;width:{width}px;height:{height}px;background:{p.background};overflow:hidden}}
-.band{{position:absolute;left:0;right:0;top:0;height:{px(lay['band_h'])};background:{p.title}}}
-.label{{position:absolute;left:0;right:0;top:{px(lay['label_y'])};text-align:center;color:{p.ornament};
+.frame{{position:relative;width:{width}px;height:{height}px;background:{bg};overflow:hidden}}
+.band{{position:absolute;left:0;right:0;top:0;background:{p.title}}}
+.fr1{{position:absolute;inset:{px(30)};border:{px(2)} solid {p.title}}}
+.fr2{{position:absolute;inset:{px(40)};border:{px(1)} solid {p.title};opacity:.35}}
+.fr3{{position:absolute;inset:{px(28)};border:{px(1.5)} solid rgba(255,255,255,.18);border-radius:{px(6)}}}
+.label{{position:absolute;left:0;right:0;top:{at(lay['label_dy'])};text-align:center;color:{label_color};
   font-weight:700;font-size:{px(lay['label_size'])};letter-spacing:.22em}}
-.card{{position:absolute;left:50%;top:{px(lay['band_h'])};transform:translate(-50%,-50%);
-  background:#fff;border-radius:{px(14)};box-shadow:0 {px(18)} {px(40)} rgba(20,49,74,.18);
-  padding:{px(30)} {px(56)};max-width:{px(lay['safe_w'])};white-space:nowrap}}
-.word{{color:{p.title};font-weight:700;font-size:{px(lay['word_size'])};line-height:1.1;letter-spacing:-0.03em}}
-.sub{{position:absolute;left:50%;transform:translateX(-50%);top:{px(lay['sub_y'])};width:{px(lay['safe_w'])};
-  text-align:center;color:{p.sub};font-weight:600;font-size:{px(lay['sub_size'])};line-height:1.45;word-break:keep-all}}
-.logo{{position:absolute;left:50%;transform:translateX(-50%);bottom:{px(lay['logo_bottom'])};height:{px(lay['logo_h'])};width:auto}}
-.wordmark{{position:absolute;left:0;right:0;bottom:{px(lay['logo_bottom'])};text-align:center;color:{p.brand};
+.label.pill span{{display:inline-block;background:{p.pill_bg};padding:{px(9)} {px(22)};border-radius:999px;letter-spacing:.18em}}
+.rule{{position:absolute;left:50%;transform:translateX(-50%);top:{at(lay['label_dy'] + 58)};width:{px(56)};height:{px(3)};background:{p.ornament}}}
+.card,.plain{{position:absolute;left:50%;top:{at(lay['word_dy'])};transform:translate(-50%,-50%);
+  max-width:{px(lay['safe_w'])};white-space:nowrap}}
+.card{{background:#fff;border-radius:{px(14)};box-shadow:0 {px(18)} {px(40)} rgba(20,49,74,.18);padding:{px(30)} {px(56)}}}
+.word{{color:{word_color};font-weight:700;font-size:{px(lay['word_size'])};line-height:1.1;letter-spacing:-0.03em}}
+.sub{{position:absolute;left:50%;transform:translateX(-50%);top:{at(lay['sub_dy'])};width:{px(lay['safe_w'])};
+  text-align:center;color:{sub_color};font-weight:600;font-size:{px(lay['sub_size'])};line-height:1.45;word-break:keep-all}}
+.logo{{position:absolute;left:50%;transform:translateX(-50%);top:{at(lay['logo_dy'])};height:{px(lay['logo_h'])};width:auto}}
+.wordmark{{position:absolute;left:0;right:0;top:{at(lay['logo_dy'])};text-align:center;color:{'#fff' if dark else p.brand};
   font-weight:700;font-size:{px(26)}}}
 </style>
 <div class="frame">
-  <div class="band"></div>
-  {f'<div class="label">{_escape(brand.label)}</div>' if brand.label else ''}
-  <div class="card" id="c"><div class="word" id="w">{_escape(word)}</div></div>
+  {deco}
+  {label_html}
+  {rule_html}
+  {word_box}
   {f'<div class="sub" id="s">{_escape(sub)}</div>' if sub else ''}
   {mark}
 </div>
 <script>
-// 키워드가 길어 카드가 안전 폭을 넘으면 들어올 때까지 글자를 줄입니다.
+// 키워드가 길어 안전 폭을 넘으면 들어올 때까지 줄이고, 부제는 두 줄 안으로 줄입니다.
 (function () {{
   const c = document.getElementById('c'), w = document.getElementById('w');
   let size = {lay['word_size'] * u:.2f};
   const floor = {lay['word_min'] * u:.2f}, max = {lay['safe_w'] * u:.2f};
   while (c.scrollWidth > max + 1 && size > floor) {{ size -= 2; w.style.fontSize = size + 'px'; }}
-  // 부제가 두 줄을 넘으면 줄입니다.
   const s = document.getElementById('s');
   if (s) {{
     let ss = {lay['sub_size'] * u:.2f};
@@ -803,13 +849,29 @@ body{{font-family:'Latin','Hangul',sans-serif}}
 </script>"""
 
 
+def _termnavy_html(main, sub, brand, fonts, badge, width, height, palette, layout=None) -> str:
+    """템플릿 A — 진한 바탕 용어 카드."""
+    return _term_html("navy", main, sub, brand, fonts, badge, width, height, palette, layout)
+
+
+def _termframe_html(main, sub, brand, fonts, badge, width, height, palette, layout=None) -> str:
+    """템플릿 B — 밝은 바탕 이중 테두리 용어 카드."""
+    return _term_html("frame", main, sub, brand, fonts, badge, width, height, palette, layout)
+
+
+def _termcard_html(main, sub, brand, fonts, badge, width, height, palette, layout=None) -> str:
+    """템플릿 C — 위 진한 띠 + 가운데 흰 카드 (법무법인 대세가 고른 시안)."""
+    return _term_html("card", main, sub, brand, fonts, badge, width, height, palette, layout)
+
 #: 쓸 수 있는 골격. 고객사 디자인 파일의 `skeleton` 값이 여기서 하나를 고릅니다.
 SKELETONS = {
     "band": _band_html,
     "minimal": _minimal_html,
     "card": _card_html,
     "journal": _journal_html,
-    "termcard": _termcard_html,
+    "termnavy": _termnavy_html,    # 템플릿 A
+    "termframe": _termframe_html,  # 템플릿 B
+    "termcard": _termcard_html,    # 템플릿 C
 }
 
 
