@@ -98,6 +98,16 @@ class FakeWordPress:
         self._maybe_fail("resolve_category")
         return 7 if name else None
 
+    def find_target_for_board(self, board):
+        return None
+
+    def find_target_for_category(self, name):
+        return None
+
+    def list_categories(self, *, target=None):
+        self._maybe_fail("list_categories")
+        return {"테스트": 7}
+
     # 작업 계정(Growth, id 2) 외에 저자로 쓸 수 있는 사용자 한 명(id 1)이 있는 사이트.
     USERS = [
         {"id": 2, "name": "Growth", "slug": "growth-team"},

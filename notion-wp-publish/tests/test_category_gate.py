@@ -93,9 +93,25 @@ def test_empty_category_publishes_without_one():
 # ------------------------------------------------------------------ 발행 흐름
 
 
-def test_publish_stops_before_going_public():
-    """분류가 어긋나면 공개되지 않고 '발행 오류'로 넘어갑니다."""
+def test_a_menu_name_category_still_publishes_into_an_existing_one():
+    """플래너 카테고리는 홈페이지 메뉴 이름입니다. 분류 이름과 달라도 막지 않고,
+    있는 분류 중에서 고릅니다. 분류를 새로 만들지는 않습니다."""
     wp = FakeWordPress(fail_on="resolve_category")
+    notion = FakeNotion([complete_page()], sample_page())
+
+    outcomes = Publisher(CONFIG, notion=notion, wp=wp).run()
+
+    assert outcomes[0].published
+    post = next(iter(wp.posts.values()))
+    assert post["categories"] == [7]  # 사이트에 하나뿐인 분류
+
+
+def test_publish_stops_before_going_public_when_the_site_fails():
+    """분류 목록조차 못 읽으면 공개되지 않고 '발행 오류'로 넘어갑니다."""
+    wp = FakeWordPress(fail_on="list_categories")
+    wp.resolve_category = lambda name, *, target=None: (_ for _ in ()).throw(
+        WordPressError("없음")
+    )
     notion = FakeNotion([complete_page()], sample_page())
 
     outcomes = Publisher(CONFIG, notion=notion, wp=wp).run()
@@ -103,7 +119,6 @@ def test_publish_stops_before_going_public():
     assert not outcomes[0].published
     assert outcomes[0].error
     assert "publish" not in [p.get("status") for p in wp.posts.values()]
-    # 노션에는 '발행 오류'만 기록되고 URL 은 쓰이지 않습니다.
     written = [props for _, props in notion.updates]
     assert any("진행 상황" in p for p in written)
     assert not any("URL" in p for p in written)

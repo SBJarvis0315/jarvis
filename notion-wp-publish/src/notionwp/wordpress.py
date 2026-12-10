@@ -15,6 +15,7 @@ from typing import Any
 import requests
 from requests.auth import HTTPBasicAuth
 
+from .category_pick import names_match
 from .config import WordPressConfig
 
 from .posttype import DEFAULT as DEFAULT_TARGET
@@ -450,6 +451,38 @@ class WordPressClient:
 
         self._targets = targets
         return targets
+
+    def find_target_for_board(self, board: str) -> Target | None:
+        """플래너의 게시판(홈페이지 메뉴 이름)과 이름이 맞는 별도 글 종류.
+
+        '법률백과' 메뉴 ↔ '법률 백과사전' 글 종류처럼 띄어쓰기·꼬리말만 다른 경우를
+        같은 곳으로 봅니다. 일반 글(posts)은 여기서 고르지 않습니다 — 맞는 게
+        없으면 어차피 일반 글로 갑니다. 여러 글 종류가 맞으면 고르지 않습니다.
+        """
+        wanted = (board or "").strip()
+        if not wanted:
+            return None
+        try:
+            targets = self.discover_targets()
+        except WordPressError as exc:
+            log.warning("글 종류 목록을 읽지 못해 게시판 이름으로 찾지 않습니다: %s", exc)
+            return None
+
+        by_type: dict[str, Target] = {}
+        for target in targets:
+            if target.is_default or target.rest_base in by_type:
+                continue
+            if names_match(wanted, target.label) or names_match(wanted, target.rest_base):
+                by_type[target.rest_base] = target
+
+        if len(by_type) == 1:
+            return next(iter(by_type.values()))
+        if len(by_type) > 1:
+            log.warning(
+                "게시판 '%s' 과 이름이 맞는 글 종류가 여럿입니다 (%s). 일반 글로 둡니다.",
+                wanted, ", ".join(sorted(by_type)),
+            )
+        return None
 
     def find_target_for_category(self, name: str) -> tuple[Target, int] | None:
         """분류 이름 하나로 '어느 글 종류의 분류인지' 를 찾습니다.

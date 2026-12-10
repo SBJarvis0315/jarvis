@@ -11,7 +11,6 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -95,11 +94,13 @@ def test_the_real_shesmedi_file_routes_the_encyclopedia():
 
 
 class _FakeWP:
-    """resolve_category 는 일반 카테고리만 알고, 나머지는 탐색으로 찾습니다."""
+    """resolve_category 는 그 글 종류의 분류만 알고, 나머지는 탐색으로 찾습니다."""
 
-    def __init__(self, known: dict[str, int], elsewhere=None):
+    def __init__(self, known: dict[str, int], elsewhere=None, terms=None, boards=None):
         self.known = known
         self.elsewhere = elsewhere
+        self.terms = terms if terms is not None else dict(known)
+        self.boards = boards or {}
         self.asked = 0
 
     def resolve_category(self, name, *, target):
@@ -112,16 +113,42 @@ class _FakeWP:
         self.asked += 1
         return self.elsewhere
 
+    def list_categories(self, *, target):
+        return dict(self.terms)
 
-def _route(wp, target, name):
-    return Publisher._route(SimpleNamespace(wp=wp), target, name)
+    def find_target_for_board(self, board):
+        return self.boards.get(board)
+
+
+def _publisher(wp, routing=None):
+    pub = Publisher.__new__(Publisher)
+    pub.wp = wp
+    pub.routing = routing
+    return pub
+
+
+def _route(wp, target, name, **kw):
+    return _publisher(wp)._route(target, name, **kw)
+
+
+ENCYCLOPEDIA = Target(
+    rest_base="encyclopedia",
+    taxonomy_rest_base="encyclopedia_cat",
+    taxonomy_field="encyclopedia_cat",
+    label="법률 백과사전",
+)
+
+DAESE_TERMS = {
+    "군형사·군징계": 5, "기업회생·파산": 3, "상속·가사": 6,
+    "이혼상간자": 7, "징계소청": 8, "형사·성범죄": 9,
+}
 
 
 def test_an_ordinary_category_never_triggers_a_search():
     wp = _FakeWP({"여성질환": 11})
-    target, ids, note = _route(wp, DEFAULT, "여성질환")
+    route = _route(wp, DEFAULT, "여성질환")
 
-    assert (target, ids, note) == (DEFAULT, [11], "")
+    assert (route.target, route.category_ids, route.warning) == (DEFAULT, [11], "")
     assert wp.asked == 0
 
 
@@ -135,25 +162,81 @@ def test_a_category_only_in_a_custom_post_type_reroutes_the_article():
     )
     wp = _FakeWP({}, elsewhere=(encyclopedia, 17))
 
-    target, ids, note = _route(wp, DEFAULT, "검사·수치 용어")
+    route = _route(wp, DEFAULT, "검사·수치 용어")
 
-    assert target is encyclopedia
-    assert ids == [17]
+    assert route.target is encyclopedia
+    assert route.category_ids == [17]
     # 조용히 다른 데로 보내면 안 됩니다. 로그에 남을 문구가 함께 나와야 합니다.
-    assert "백과사전" in note
+    assert "백과사전" in route.warning
 
 
-def test_an_explicit_mapping_that_is_wrong_is_reported_not_worked_around():
-    """사람이 적어 둔 대응표가 틀렸으면 고쳐야 할 일이지, 우회할 일이 아닙니다."""
-    mapped = Target(rest_base="glossary", taxonomy_rest_base="glossary_cat")
-    wp = _FakeWP({}, elsewhere=(DEFAULT, 1))
-
-    with pytest.raises(WordPressError):
-        _route(wp, mapped, "없는 분류")
-    assert wp.asked == 0
+# ------------------------- 게시판·카테고리 = 홈페이지에 보이는 메뉴 이름
 
 
-def test_a_category_nobody_has_still_fails():
-    wp = _FakeWP({}, elsewhere=None)
-    with pytest.raises(WordPressError):
-        _route(wp, DEFAULT, "아무도 안 쓰는 분류")
+def test_a_menu_name_category_is_resolved_by_topic_inside_the_board():
+    """대세: 게시판 '법률백과', 카테고리 '법률백과'(메뉴 이름). 분류는 주제로 고릅니다."""
+    wp = _FakeWP({}, terms=DAESE_TERMS)
+
+    route = _route(wp, ENCYCLOPEDIA, "법률백과", context="기업회생 관리인이란 무엇인가 법인회생")
+
+    assert route.target is ENCYCLOPEDIA
+    assert route.category_ids == [3]
+    assert route.picked == "기업회생·파산"
+    assert "기업회생·파산" in route.choices
+    assert wp.asked == 0  # 게시판이 정해졌으면 다른 글 종류를 뒤지지 않습니다
+
+
+def test_the_choice_written_in_plan_json_wins():
+    wp = _FakeWP({}, terms=DAESE_TERMS)
+    route = _route(wp, ENCYCLOPEDIA, "법률백과", chosen="상속·가사", context="기업회생")
+    assert route.category_ids == [6]
+    assert route.warning == ""
+
+
+def test_a_choice_that_does_not_exist_is_not_trusted():
+    wp = _FakeWP({}, terms=DAESE_TERMS)
+    route = _route(wp, ENCYCLOPEDIA, "법률백과", chosen="없는 분류", context="개인파산 기업회생")
+    assert route.category_ids == [3]
+    assert "없는 분류" in route.warning
+
+
+def test_spacing_or_middle_dot_differences_still_match():
+    wp = _FakeWP({}, terms=DAESE_TERMS)
+    route = _route(wp, ENCYCLOPEDIA, "기업회생 파산")
+    assert route.category_ids == [3]
+    assert route.choices == []  # 같은 이름이므로 고를 일이 아닙니다
+
+
+def test_when_the_topic_is_unclear_it_publishes_without_a_category_and_warns():
+    wp = _FakeWP({}, terms=DAESE_TERMS)
+    route = _route(wp, ENCYCLOPEDIA, "법률백과", context="변호사 선임 비용 안내")
+    assert route.category_ids == []
+    assert "고르지 못해" in route.warning
+    assert route.choices  # 후보는 남겨 둡니다
+
+
+def test_a_category_nobody_has_no_longer_blocks_publishing():
+    """예전에는 멈췄습니다. 이제는 그 글 종류의 분류 중에서 고르고, 만들지는 않습니다."""
+    wp = _FakeWP({}, elsewhere=None, terms={"블로그": 1})
+    route = _route(wp, DEFAULT, "아무도 안 쓰는 분류")
+    assert route.target == DEFAULT
+    assert route.category_ids == [1]
+
+
+def test_a_board_name_finds_the_matching_post_type():
+    wp = _FakeWP({}, boards={"법률백과": ENCYCLOPEDIA})
+    assert _publisher(wp)._target_for_board("법률백과") is ENCYCLOPEDIA
+    assert _publisher(wp)._target_for_board("블로그") == DEFAULT
+
+
+def test_an_explicit_mapping_beats_name_matching(tmp_path):
+    write(tmp_path, {"법률백과": {"rest_base": "glossary", "taxonomy_rest_base": "glossary_cat"}})
+    routing = load("어떤의원", tmp_path)
+    wp = _FakeWP({}, boards={"법률백과": ENCYCLOPEDIA})
+    assert _publisher(wp, routing)._target_for_board("법률백과").rest_base == "glossary"
+
+
+def test_the_real_daese_file_routes_the_law_encyclopedia():
+    routing = load("법무법인 대세")
+    target = target_for(routing, "법률백과")
+    assert (target.rest_base, target.taxonomy_rest_base) == ("encyclopedia", "encyclopedia_cat")

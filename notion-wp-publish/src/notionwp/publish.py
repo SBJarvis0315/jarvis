@@ -51,6 +51,7 @@ from .plan import (
 )
 from .posttype import load as load_routing
 from .posttype import Target, target_for
+from .category_pick import guess, same_name
 from .runlog import RunLogger, summarize_abort
 from .links import apply as apply_links
 from .links import load as load_links
@@ -99,6 +100,20 @@ class Candidate:
     @property
     def ok(self) -> bool:
         return not self.reasons
+
+
+@dataclass
+class Route:
+    """원고가 올라갈 곳: 글 종류와 그 안의 분류."""
+
+    target: Target
+    category_ids: list[int]
+    #: 사람이 알아야 할 일(다른 글 종류로 옮겨 감, 분류를 못 고름 등). 로그 경고로 남습니다.
+    warning: str = ""
+    #: 카테고리가 메뉴 이름이라 분류를 골라야 했던 경우의 후보 목록.
+    choices: list[str] = field(default_factory=list)
+    #: 그때 고른 분류 이름.
+    picked: str = ""
 
 
 @dataclass
@@ -238,6 +253,7 @@ def prepare_page(
     root: Path,
     *,
     video_candidates: Sequence[VideoCandidate] = (),
+    route: Route | None = None,
 ) -> Outcome:
     """원고 한 편의 이미지를 내려받고 plan.json 을 만듭니다.
 
@@ -276,6 +292,16 @@ def prepare_page(
         sections=outline(cand.extracted.body),
         video_candidates=list(video_candidates),
     )
+    if route is not None:
+        target = route.target
+        page_plan.destination = (
+            f"{target.label or ('일반 글' if target.is_default else target.rest_base)}"
+            f" ({target.rest_base})"
+        )
+        # 카테고리가 메뉴 이름이라 분류를 골라야 하는 원고만 후보를 둡니다.
+        if route.choices:
+            page_plan.category_choices = list(route.choices)
+            page_plan.category = route.picked
 
     # 썸네일
     thumb_data, thumb_name = to_web_format(
@@ -539,7 +565,13 @@ class Publisher:
             try:
                 if videos is None:
                     videos = self._video_candidates()
-                outcomes.append(prepare_page(self.cfg, cand, root, video_candidates=videos))
+                outcomes.append(
+                    prepare_page(
+                        self.cfg, cand, root,
+                        video_candidates=videos,
+                        route=self._prepare_route(cand),
+                    )
+                )
             except Exception as exc:
                 log.error("준비 실패 [%s] %s", cand.title[:40], exc)
                 outcomes.append(
@@ -552,6 +584,18 @@ class Publisher:
             self.runlog.write(outcomes, note="준비 단계에서 발행 대상 없음")
 
         return outcomes
+
+    def _prepare_route(self, cand: Candidate) -> Route | None:
+        """준비 단계에서 미리 정해 보는 행선지. 실패해도 준비는 계속합니다.
+
+        분류를 골라야 하는 원고면 후보와 첫 제안이 plan.json 에 들어가고,
+        Claude 가 원고를 읽고 확정합니다. 발행 단계가 같은 판단을 다시 합니다.
+        """
+        try:
+            return self._route_candidate(cand)
+        except WordPressError as exc:
+            log.warning("행선지를 미리 정하지 못했습니다 [%s]: %s", cand.title[:40], exc)
+            return None
 
     # ------------------------------------------------------------------ 단건 발행
 
@@ -571,41 +615,148 @@ class Publisher:
             )
         return self._related_resolver
 
-    def _route(self, target: Target, category_name: str) -> tuple[Target, list[int], str]:
-        """분류 이름으로 '어느 글 종류에 올릴지' 까지 확정합니다.
+    def _target_for_board(self, board: str) -> Target:
+        """플래너의 게시판(홈페이지 대분류 메뉴 이름) → 워드프레스 글 종류.
 
-        `posttypes/<고객사>.json` 에 적어 둔 대응표가 있으면 그것이 우선이고,
-        거기서 분류를 못 찾으면 사람이 적어 둔 것이 틀린 것이므로 그대로
-        알립니다. 적어 둔 것이 없을 때만 사이트에 직접 물어봅니다.
+        `posttypes/<고객사>.json` 에 적어 둔 대응이 있으면 그것을 씁니다. 없으면
+        사이트의 글 종류 중 이름이 맞는 것을 찾습니다('법률백과' ↔ '법률 백과사전').
+        그것도 없으면 일반 글입니다.
+        """
+        target = target_for(self.routing, board)
+        if not target.is_default or not (board or "").strip():
+            return target
+        found = self.wp.find_target_for_board(board)
+        if found is None:
+            return target
+        log.info("게시판 '%s' → '%s'(%s) 글 종류로 올립니다", board, found.label, found.rest_base)
+        return found
 
-        개발사가 '용어사전'·'백과사전' 같은 별도 글 종류를 만들어 둔 사이트가
-        있습니다. 메뉴는 일반 카테고리와 똑같이 생겨서 고객사를 붙일 때
-        알아채기 어렵고, 실제로 비컴·쉬즈메디 둘 다 발행이 막히고 나서야
-        드러났습니다. 이제는 막히지 않고 스스로 찾아갑니다.
+    def _route(
+        self,
+        target: Target,
+        category_name: str,
+        *,
+        chosen: str = "",
+        context: str = "",
+    ) -> Route:
+        """카테고리(홈페이지 소분류 메뉴 이름)로 실제 워드프레스 분류를 정합니다.
+
+        플래너에는 홈페이지 화면에 보이는 이름을 적습니다. 워드프레스 안쪽 분류를
+        팀원이 알 필요는 없습니다. 그래서 순서대로 봅니다.
+
+          1. 그 글 종류에 같은 이름의 분류가 있으면 그것.
+          2. 일반 글인데 그 이름이 다른 글 종류의 분류면 그쪽으로 옮겨 갑니다
+             (비컴·쉬즈메디처럼 대응표 없이 붙인 고객사).
+          3. 그래도 없으면 카테고리는 '블로그' 같은 메뉴 이름입니다. 그 글 종류의
+             분류 중에서 글 주제에 맞는 것을 고릅니다(_pick_category).
+
+        분류는 새로 만들지 않습니다. 고를 수 없으면 분류 없이 올리고 경고를 남깁니다.
         """
         if not category_name:
-            return target, [], ""
+            return Route(target, [])
 
         try:
             found = self.wp.resolve_category(category_name, target=target)
-            return target, [found] if found is not None else [], ""
+            return Route(target, [found] if found is not None else [])
         except WordPressError:
-            if not target.is_default:
-                # 대응표에 적힌 곳에 그 분류가 없다 — 적어 둔 것이 틀렸습니다.
-                raise
+            pass
 
+        if target.is_default:
             discovered = self.wp.find_target_for_category(category_name)
-            if discovered is None:
-                raise
+            if discovered is not None:
+                elsewhere, category_id = discovered
+                note = (
+                    f"'{category_name}' 은 일반 카테고리에 없고 "
+                    f"'{elsewhere.label}'({elsewhere.rest_base}) 글 종류의 분류라, "
+                    f"그쪽에 올렸습니다."
+                )
+                log.info(note)
+                return Route(elsewhere, [category_id], warning=note)
 
-            elsewhere, category_id = discovered
-            note = (
-                f"'{category_name}' 은 일반 카테고리에 없고 "
-                f"'{elsewhere.label}'({elsewhere.rest_base}) 글 종류의 분류라, "
-                f"그쪽에 올렸습니다."
+        return self._pick_category(target, category_name, chosen=chosen, context=context)
+
+    def _pick_category(
+        self, target: Target, menu_name: str, *, chosen: str, context: str
+    ) -> Route:
+        """메뉴 이름이 분류가 아닐 때, 그 글 종류의 분류 중에서 하나를 고릅니다.
+
+        루틴에서는 준비 단계가 plan.json 에 후보(category_choices)를 적어 두고,
+        Claude 가 원고를 읽고 하나를 고릅니다(category). plan.json 이 없으면
+        제목·키워드에서 맞는 분류를 찾고, 애매하면 비워 둡니다.
+        """
+        terms = self.wp.list_categories(target=target)
+        where = target.label or ("일반 글" if target.is_default else target.rest_base)
+        choices = sorted(terms)
+
+        if not terms:
+            log.info("'%s' 에는 분류가 없어 분류 없이 올립니다", where)
+            return Route(target, [])
+
+        same = same_name(menu_name, terms)
+        if same is not None:
+            log.info("카테고리 '%s' → '%s' 분류 (띄어쓰기·기호만 다름)", menu_name, same)
+            return Route(target, [terms[same]])
+
+        warning = ""
+        if chosen:
+            if chosen in terms:
+                log.info("카테고리 '%s' 는 메뉴 이름 — 고른 분류 '%s'", menu_name, chosen)
+                return Route(target, [terms[chosen]], choices=choices, picked=chosen)
+            warning = (
+                f"plan.json 에서 고른 분류 '{chosen}' 가 '{where}' 에 없어 다시 골랐습니다. "
             )
-            log.info(note)
-            return elsewhere, [category_id], note
+
+        pick = guess(terms, context)
+        if pick is not None:
+            log.info("카테고리 '%s' 는 메뉴 이름 — 글 주제로 '%s' 분류를 골랐습니다", menu_name, pick)
+            return Route(
+                target, [terms[pick]], warning=warning.strip(), choices=choices, picked=pick
+            )
+
+        return Route(
+            target,
+            [],
+            warning=(
+                warning
+                + f"카테고리 '{menu_name}' 에 맞는 분류를 '{where}' 에서 고르지 못해 "
+                f"분류 없이 올렸습니다. 있는 분류: {', '.join(choices)}"
+            ),
+            choices=choices,
+        )
+
+    def _planned_category(self, page_id: str) -> str:
+        """plan.json 에서 Claude 가 고른 분류. 없으면 빈 문자열."""
+        if self.plan_root is None:
+            return ""
+        directory = plan_dir_for(self.plan_root, page_id)
+        if not (directory / PLAN_FILENAME).exists():
+            return ""
+        try:
+            return PagePlan.load(directory).category.strip()
+        except (OSError, ValueError, KeyError, TypeError):
+            return ""
+
+    def _route_candidate(self, cand: Candidate, *, chosen: str = "") -> Route:
+        """원고 한 편이 어느 글 종류의 어느 분류로 갈지."""
+        nc = self.cfg.notion
+
+        def prop(key: str) -> dict[str, Any] | None:
+            return cand.props.get(nc.prop(key))
+
+        category = napi.read_select(prop("category"))
+        category_name = self.cfg.wordpress.category_map.get(
+            category, category or self.cfg.wordpress.default_category
+        )
+        target = self._target_for_board(napi.read_select(prop("board")))
+        context = " ".join(
+            [
+                cand.title,
+                napi.read_text(prop("meta_title")),
+                napi.read_text(prop("keywords")),
+                napi.read_text(prop("meta_description")),
+            ]
+        )
+        return self._route(target, category_name, chosen=chosen, context=context)
 
     def _publish(self, cand: Candidate) -> Outcome:
         nc = self.cfg.notion
@@ -620,22 +771,15 @@ class Publisher:
         meta_title = napi.read_text(prop("meta_title")).strip()
         meta_desc = napi.read_text(prop("meta_description")).strip()
         keywords = napi.read_text(prop("keywords")).strip()
-        category = napi.read_select(prop("category"))
-
-        # 플래너의 '게시판' 이 어느 글 종류로 갈지 정합니다. 대응표가 없는
-        # 고객사는 일반 글 + 일반 카테고리에서 시작하고, 거기에 분류가 없으면
-        # 사이트에 직접 물어봐서 찾습니다(_route).
-        target = target_for(self.routing, napi.read_select(prop("board")))
-        category_name = self.cfg.wordpress.category_map.get(
-            category, category or self.cfg.wordpress.default_category
-        )
 
         try:
             # 0) 어디에 올릴지부터 확정합니다. 중복 확인·슬러그 확인이 모두
             #    글 종류마다 따로이므로, 이것이 먼저 정해져야 합니다.
-            target, category_ids, routed = self._route(target, category_name)
-            if routed:
-                out.warnings.append(routed)
+            #    게시판·카테고리는 홈페이지 메뉴 이름이고, 실제 분류는 여기서 정합니다.
+            route = self._route_candidate(cand, chosen=self._planned_category(cand.page_id))
+            target, category_ids = route.target, route.category_ids
+            if route.warning:
+                out.warnings.append(route.warning)
 
             # 1) 이미 발행된 적이 있는지 — 하루 두 번 도는 구조라 중복 방지가 필수입니다.
             #    브리지가 없으면 노션 ID 를 글에 심어 둘 수 없으므로 슬러그로 찾습니다.

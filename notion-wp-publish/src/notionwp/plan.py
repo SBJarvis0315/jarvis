@@ -88,6 +88,13 @@ class PagePlan:
     #: 고객사 채널의 영상 목록. 고르라고 놓아둔 후보이며, 고르지 않아도 됩니다.
     video_candidates: list[VideoCandidate] = field(default_factory=list)
     video: VideoChoice = field(default_factory=VideoChoice)
+    #: 플래너 카테고리가 홈페이지 메뉴 이름이라 워드프레스 분류와 바로 맞지 않을 때,
+    #: 그 게시판이 가진 분류 목록입니다. 비어 있으면 고를 일이 없는 원고입니다.
+    category_choices: list[str] = field(default_factory=list)
+    #: category_choices 중에서 글 주제에 맞는 하나. 준비 단계가 첫 제안을 적어 둡니다.
+    category: str = ""
+    #: 어느 게시판(글 종류)으로 가는지 — 사람이 확인하라고 적어 두는 설명입니다.
+    destination: str = ""
 
     # ------------------------------------------------------------------ 입출력
 
@@ -115,6 +122,9 @@ class PagePlan:
             thumbnail_hint=raw.get("thumbnail_hint", ""),
             video_candidates=[VideoCandidate(**v) for v in raw.get("video_candidates", [])],
             video=VideoChoice(**(raw.get("video") or {})),
+            category_choices=list(raw.get("category_choices") or []),
+            category=str(raw.get("category") or ""),
+            destination=str(raw.get("destination") or ""),
         )
 
     @property

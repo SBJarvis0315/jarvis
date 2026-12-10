@@ -233,3 +233,27 @@ def test_discovery_is_asked_only_once(monkeypatch):
     client.discover_targets()
 
     assert calls.count("/wp/v2/types") == 1
+
+
+def test_a_board_menu_name_finds_its_post_type(monkeypatch):
+    """'법률백과' 메뉴 ↔ '법률 백과사전' 글 종류. 띄어쓰기·꼬리말만 다릅니다."""
+    TYPES["encyclopedia"]["name"], saved = "법률 백과사전", TYPES["encyclopedia"]["name"]
+    try:
+        client = _discovering_client(monkeypatch, {})
+        found = client.find_target_for_board("법률백과")
+        assert found is not None and found.rest_base == "encyclopedia"
+        # 일반 글 메뉴 이름은 별도 글 종류로 보내지 않습니다.
+        assert client.find_target_for_board("블로그") is None
+        assert client.find_target_for_board("") is None
+    finally:
+        TYPES["encyclopedia"]["name"] = saved
+
+
+def test_board_matching_survives_a_site_that_hides_its_types(monkeypatch):
+    client = _client()
+
+    def fail(method, path, **kwargs):
+        raise WordPressError("403")
+
+    monkeypatch.setattr(client, "_request", fail)
+    assert client.find_target_for_board("법률백과") is None

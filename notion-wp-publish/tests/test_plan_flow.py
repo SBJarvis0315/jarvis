@@ -70,8 +70,8 @@ def test_prepare_downloads_images_and_writes_plan(tmp_path):
 
     assert outcomes[0].prepared
     assert not outcomes[0].published
-    # 준비 단계는 워드프레스를 전혀 건드리지 않습니다.
-    assert wp.calls == []
+    # 준비 단계는 워드프레스에 아무것도 쓰지 않습니다. 행선지를 정하려고 분류만 읽습니다.
+    assert set(wp.calls) <= {"resolve_category", "list_categories"}
     assert notion.updates == []
 
     directory = next(tmp_path.iterdir())
@@ -193,3 +193,34 @@ def test_images_are_not_refetched_from_notion_when_plan_exists(tmp_path, monkeyp
 
     assert outcomes[0].drafted
     assert len(wp.media) == 3
+
+
+def test_prepare_leaves_a_category_choice_when_the_planner_has_a_menu_name(tmp_path):
+    """플래너 카테고리가 홈페이지 메뉴 이름이면, plan.json 에 분류 후보를 둡니다."""
+    wp = FakeWordPress()
+    wp.resolve_category = lambda name, *, target=None: (_ for _ in ()).throw(
+        __import__("notionwp.wordpress", fromlist=["WordPressError"]).WordPressError("없음")
+    )
+    wp.list_categories = lambda *, target=None: {"색소 질환": 3, "리프팅": 4}
+    pub, _ = build(wp)
+    pub.prepare(tmp_path)
+
+    directory = next(tmp_path.iterdir())
+    plan = PagePlan.load(directory)
+    assert plan.category_choices == ["리프팅", "색소 질환"]
+    assert plan.destination
+
+    # Claude 가 고른 분류가 발행에 그대로 쓰입니다.
+    plan.category = "리프팅"
+    for img in plan.images:
+        img.alt = "설명"
+    plan.thumbnail_alt = "대표"
+    plan.save(directory)
+
+    wp2 = FakeWordPress()
+    wp2.resolve_category = wp.resolve_category
+    wp2.list_categories = wp.list_categories
+    pub2, _ = build(wp2, plan_root=tmp_path, draft=True)
+    out = pub2.run()[0]
+    assert out.drafted
+    assert next(iter(wp2.posts.values()))["categories"] == [4]
