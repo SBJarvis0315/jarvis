@@ -84,3 +84,63 @@ launchctl bootout gui/$(id -u)/com.leadgenlab.longform-thumbnail
 - **1년마다** `claude setup-token` 으로 새 토큰을 받아 `secrets.env` 를 바꿉니다.
 - 자동 실행 끄기: `systemctl disable --now leadgen-longform-thumbnail.timer` (다시 켜려면 `setup.sh` 재실행)
 - 방화벽은 SSH(22)만 열어 두었습니다. 나중에 비밀번호 대신 SSH 키로만 접속하게 바꾸면 더 안전합니다.
+
+---
+
+# 서치콘솔 색인 요청 루틴 (aside → 서버)
+
+맥북 aside 가 하던 '색인 요청' 을 이 서버가 매일 **09:00 · 20:00 · 22:00** 에 합니다.
+aside 와 같은 규칙(회차당 20행, 요청 간 120초, 이미 등록된 URL 은 재요청 안 함, 할당량 초과 시 3분·5분 뒤
+재시도 → '개수 제한', 속성 없음 → '오류' 등)을 파이썬으로 옮겼습니다: `notion-wp-publish/src/notionwp/index_run.py`.
+
+**바뀐 점: 고객사를 사람이 추가하지 않습니다.** 매 회차 위키의 프로젝트 표에서 팀=Medical · 상태=진행 중인
+프로젝트를 읽고, 그 프로젝트 페이지 안의 '피드백 플래너' 표를 찾아 색인 요청=대기 행을 처리합니다.
+프로젝트를 '완료' 로 바꾸면 저절로 빠집니다. 새 도메인은 두 계정의 서치콘솔 속성을 직접 두드려 찾고 기억합니다.
+
+**로그인이 풀려도 혼자 다시 로그인합니다.** 계정마다 브라우저 프로필을 따로 두고(`browser/growth`,
+`browser/medical`), 풀리면 secrets.env 의 비밀번호로 다시 들어갑니다. OTP 비밀키까지 넣어 두면 휴대폰 승인도
+필요 없습니다. 그래도 구글이 막으면 그 회차 행은 건드리지 않고(다음 회차 재시도) 노션 실행 로그에
+'🔑 … 로그인 실패' 를 남깁니다 — 그때만 아래 '화면 로그인' 을 한 번 하면 됩니다.
+
+| 경로(서버) | 내용 |
+|---|---|
+| `secrets.env` | `GSC_GROWTH_PASSWORD` · `GSC_MEDICAL_PASSWORD` (+ 선택 `GSC_GROWTH_TOTP` · `GSC_MEDICAL_TOTP`) |
+| `browser/` | 두 계정의 로그인 상태(쿠키). 권한 700 |
+| `state/index-request.json` | 찾은 속성, 요청 기록(같은 URL 두 번 요청 방지), 마지막 요청 시각 |
+| `logs/*색인-요청.log`, `logs/gsc/*.png` | 회차 기록과 스크린샷(14일) |
+
+## 설치 (썸네일 루틴이 이미 깔린 서버에서, 약 10분)
+
+```bash
+sudo -u automation -H git -C /home/automation/leadgen-automation/jarvis pull -q origin main
+sudo bash /home/automation/leadgen-automation/jarvis/local-runner/server/install-index.sh
+```
+
+중간에 두 계정 비밀번호를 묻습니다(입력이 안 보이는 게 정상). 첫 로그인 때 휴대폰에 '로그인하시겠습니까?' 가
+뜨면 **예** 를 누릅니다. 그다음 시험:
+
+```bash
+sudo -u automation -H bash /home/automation/leadgen-automation/jarvis/local-runner/server/run-index.sh --check
+tail -40 "$(ls -t /home/automation/leadgen-automation/logs/*색인*.log | head -1)"
+```
+
+`--check` 는 로그인과 URL 검사까지만 하고 요청·노션 쓰기는 하지 않습니다. 이상 없으면 맥북 aside 의 색인 요청
+루틴을 끕니다(둘이 같이 돌면 같은 행을 두 번 처리합니다).
+
+### 휴대폰 승인 없이 완전히 혼자 돌게 하려면 (권장)
+
+각 계정 Google 계정 → 보안 → 2단계 인증 → **OTP 앱(Authenticator)** 추가 → 'QR 코드를 스캔할 수 없나요?' 에서
+나오는 비밀키를 휴대폰 OTP 앱과 서버 두 곳에 넣습니다. 서버에는 `install-index.sh` 를 다시 실행하면 묻는데,
+이미 한 번 물었으면 `nano /home/automation/leadgen-automation/secrets.env` 에서 `GSC_GROWTH_TOTP=''` 따옴표 안에 넣습니다.
+
+### 화면 로그인 (자동 로그인이 막혔을 때만)
+
+```bash
+# 내 컴퓨터 터미널 (이 창은 열어 둡니다)
+ssh -L 6080:localhost:6080 root@158.247.222.238
+# 그 창에서
+sudo bash /home/automation/leadgen-automation/jarvis/local-runner/server/gsc-screen-login.sh growth
+```
+
+내 컴퓨터 브라우저에서 `http://localhost:6080/vnc.html` → 연결 → 서버 크롬 화면에서 구글이 묻는 확인만 마칩니다.
+화면은 SSH 터널로만 보이고, 끝나면 닫힙니다.

@@ -1,0 +1,640 @@
+"""색인 요청 루틴 — 서버(leadgen-automation)에서 하루 세 번(09·20·22시) 돕니다.
+
+aside(맥북) 루틴의 규칙을 그대로 옮겼습니다.
+
+  · 대상: 위키 프로젝트 표의 Medical·진행 중 고객사 → 피드백 플래너 → 색인 요청 '대기'
+    (지난 회차에 할당량에 막힌 '개수 제한' 행이 먼저)  ※ index_targets.py
+  · 한 회차 최대 20행(두 계정 합산), 요청 사이 최소 120초
+  · 먼저 URL 검사. 이미 등록돼 있으면 재요청하지 않고 '완료'
+  · 할당량 초과면 3분 → 5분 뒤 같은 URL 재시도(총 3번). 그래도 안 되면 '개수 제한'
+    세 URL 연속으로 막히면 그 계정은 이번 회차 중단, 남은 행은 '개수 제한'
+    다른 계정으로 돌려서 요청하지 않습니다.
+  · 두 계정 어디에도 속성이 없으면 '오류' + "속성 없음" 댓글
+    로그인 문제는 속성 없음이 아닙니다 — 행을 건드리지 않고 다음 회차에 다시 합니다.
+  · 노션에는 댓글(+스크린샷) → 상태 → 다시 읽어 확인 순서로 씁니다.
+    쓰기 직전에 행을 다시 읽어 사람이 바꿨으면 손대지 않습니다.
+  · 마지막에 한 번 더 훑어 실행 중 새로 생긴 행도 처리합니다.
+
+같은 URL 을 두 번 요청하지 않도록 상태 파일($LG_HOME/state/index-request.json)에
+요청 기록·찾은 속성·마지막 요청 시각을 남깁니다.
+
+실행:
+  python -m notionwp.index_run              # 실제 실행
+  python -m notionwp.index_run --dry-run    # 브라우저 없이 대상만 보기
+  python -m notionwp.index_run --check      # 로그인·URL 검사까지만 (요청·노션 쓰기 없음)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import re
+import time
+from contextlib import ExitStack
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable
+
+from . import index_targets as it
+from .config import RunLogConfig
+from .gsc import ACCOUNTS, Console, Inspection, LoginError, lg_home
+from .notion_api import NotionError
+from .runlog import KST, RunLogger, Summary
+
+log = logging.getLogger(__name__)
+
+MAX_ROWS = 20
+SPACING = 120
+QUOTA_WAITS = (180, 300)  # 첫 시도 뒤 3분, 두 번째 뒤 5분
+QUOTA_STOP = 3  # 연속으로 막힌 URL 수
+#: 이 시간이 지나면 새 행을 시작하지 않습니다. 남은 행은 '대기' 그대로 다음 회차가 합니다.
+BUDGET_MIN = 110
+#: 검사 화면을 못 읽는 일이 회차를 넘어 이만큼 반복되면 '오류' 로 둡니다.
+FLAKY_LIMIT = 3
+#: 이 기간 안에 이미 요청한 URL 은 다시 요청하지 않습니다(노션 기록만 맞춥니다).
+EVIDENCE_DAYS = 14
+
+STAGE = "색인 요청"
+ACCOUNT_ORDER = ("growth", "medical")
+
+#: aside 가 쓰던 계정·속성 (MEMORY.md). 새 도메인은 실행 중에 찾아 상태 파일에 더합니다.
+KNOWN_PROPERTIES: list[tuple[str, str]] = [
+    ("growth", "sc-domain:champodonamu.com"),
+    ("growth", "sc-domain:clearseouleye.com"),
+    ("growth", "https://www.shesmedi.co.kr/blog/"),
+    ("growth", "https://becomeps.com/"),
+    ("growth", "sc-domain:cheongdam.group"),
+    ("medical", "https://peakpilateskr.com/"),
+    ("medical", "https://corp.daese.co.kr/"),
+]
+
+#: 'co.kr' 처럼 두 칸짜리 최상위 도메인.
+_SECOND_LEVEL = {"co", "or", "ac", "go", "ne", "re", "pe", "com", "net", "org"}
+
+
+def _host(url: str) -> str:
+    m = re.match(r"^https?://([^/?#]+)", url.strip(), re.I)
+    return re.sub(r":\d+$", "", m.group(1).lower()) if m else ""
+
+
+def root_domain(host: str) -> str:
+    parts = host.removeprefix("www.").split(".")
+    if len(parts) >= 3 and len(parts[-1]) == 2 and parts[-2] in _SECOND_LEVEL:
+        return ".".join(parts[-3:])
+    return ".".join(parts[-2:])
+
+
+def covers(resource: str, url: str) -> bool:
+    """속성이 이 URL 을 담는가 (서치콘솔 규칙: 도메인 속성은 하위 도메인까지, URL 접두어는 그대로)."""
+    if resource.startswith("sc-domain:"):
+        domain = resource.removeprefix("sc-domain:").lower()
+        host = _host(url)
+        return host == domain or host.endswith("." + domain)
+    return url.startswith(resource) or url.rstrip("/") + "/" == resource
+
+
+def candidates(url: str) -> list[str]:
+    """속성을 모를 때 두드려 볼 후보 — 좁은 것부터."""
+    host = _host(url)
+    if not host:
+        return []
+    scheme = "http" if url.lower().startswith("http://") else "https"
+    out = []
+    path = re.sub(r"^https?://[^/]+", "", url).split("?")[0]
+    first = path.strip("/").split("/")[0] if path.strip("/") else ""
+    if first and "/" in path.strip("/"):
+        out.append(f"{scheme}://{host}/{first}/")
+    out.append(f"{scheme}://{host}/")
+    bare = host.removeprefix("www.")
+    alt = bare if host.startswith("www.") else "www." + host
+    if alt.count(".") >= 1 and host.count(".") >= 1:
+        out.append(f"{scheme}://{alt}/")
+    out.append(f"sc-domain:{root_domain(host)}")
+    seen: set[str] = set()
+    return [c for c in out if not (c in seen or seen.add(c))]
+
+
+# ── 상태 파일 ──────────────────────────────────────────────────────────────
+
+
+class State:
+    def __init__(self, path: Path):
+        self.path = path
+        try:
+            self.data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self.data = {}
+        self.data.setdefault("properties", [])
+        self.data.setdefault("evidence", {})
+        self.data.setdefault("flaky", {})
+        self.data.setdefault("last_request_at", 0)
+
+    def save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.data, ensure_ascii=False, indent=1), encoding="utf-8")
+        tmp.replace(self.path)
+
+    # 속성
+    def properties(self) -> list[tuple[str, str]]:
+        learned = [(p["account"], p["resource"]) for p in self.data["properties"]]
+        return learned + [p for p in KNOWN_PROPERTIES if p not in learned]
+
+    def learn(self, account: str, resource: str) -> None:
+        entry = {"account": account, "resource": resource}
+        if entry not in self.data["properties"]:
+            self.data["properties"].append(entry)
+            self.save()
+
+    def forget(self, account: str, resource: str) -> None:
+        self.data["properties"] = [
+            p for p in self.data["properties"] if (p["account"], p["resource"]) != (account, resource)
+        ]
+        self.data.setdefault("forgotten", [])
+        if [account, resource] not in self.data["forgotten"]:
+            self.data["forgotten"].append([account, resource])
+        self.save()
+
+    def lookup(self, url: str) -> tuple[str, str] | None:
+        forgotten = {tuple(x) for x in self.data.get("forgotten", [])}
+        hits = [p for p in self.properties() if p not in forgotten and covers(p[1], url)]
+        if not hits:
+            return None
+        # URL 접두어 속성(더 좁은 것)이 먼저, 그다음 계정 순서
+        hits.sort(key=lambda p: (p[1].startswith("sc-domain:"), -len(p[1]), ACCOUNT_ORDER.index(p[0])))
+        return hits[0]
+
+    # 요청 기록
+    @staticmethod
+    def key(page_id: str, url: str) -> str:
+        return f"{page_id}|{url}"
+
+    def requested_recently(self, page_id: str, url: str, now: float) -> dict[str, Any] | None:
+        ev = self.data["evidence"].get(self.key(page_id, url))
+        if ev and ev.get("state") == "requested" and now - ev.get("at", 0) < EVIDENCE_DAYS * 86400:
+            return ev
+        return None
+
+    def remember(self, page_id: str, url: str, state: str, account: str, now: float) -> None:
+        self.data["evidence"][self.key(page_id, url)] = {"state": state, "account": account, "at": now}
+        cutoff = now - 60 * 86400
+        self.data["evidence"] = {k: v for k, v in self.data["evidence"].items() if v.get("at", 0) >= cutoff}
+        self.save()
+
+    def flaky(self, page_id: str, url: str) -> int:
+        key = self.key(page_id, url)
+        self.data["flaky"][key] = self.data["flaky"].get(key, 0) + 1
+        self.save()
+        return self.data["flaky"][key]
+
+    def clear_flaky(self, page_id: str, url: str) -> None:
+        if self.data["flaky"].pop(self.key(page_id, url), None) is not None:
+            self.save()
+
+
+# ── 결과 ───────────────────────────────────────────────────────────────────
+
+DONE_REQUESTED = "요청 완료"
+DONE_ALREADY = "이미 색인"
+LIMITED = "개수 제한"
+MISSING = "속성 없음"
+ERROR = "오류"
+AUTH = "계정 인증 필요"
+DEFERRED = "다음 회차로 이월"
+SKIPPED = "건너뜀"
+
+
+@dataclass
+class Outcome:
+    row: it.Row
+    result: str
+    note: str = ""
+    warnings: list[str] = field(default_factory=list)
+
+    @property
+    def done(self) -> bool:
+        return self.result in (DONE_REQUESTED, DONE_ALREADY)
+
+
+# ── 노션 쓰기 ──────────────────────────────────────────────────────────────
+
+
+class Recorder:
+    """댓글(+스크린샷) → 상태 → 다시 읽어 확인."""
+
+    def __init__(self, notion, *, write: bool = True):
+        self.notion = notion
+        self.write = write
+
+    def comment(self, page_id: str, text: str, shot: str = "") -> str:
+        """남긴 댓글 방식을 돌려줍니다 (경고문 또는 빈 문자열)."""
+        body: dict[str, Any] = {
+            "parent": {"page_id": page_id},
+            "rich_text": [{"type": "text", "text": {"content": text[:1900]}}],
+        }
+        if shot and Path(shot).is_file():
+            try:
+                uid = self.notion.upload_file(Path(shot).read_bytes(), Path(shot).name, "image/png")
+                self.notion._request(
+                    "POST", "/comments",
+                    json={**body, "attachments": [{"type": "file_upload", "file_upload_id": uid}]},
+                )
+                return ""
+            except NotionError as exc:
+                log.warning("스크린샷 댓글 실패, 글만 남깁니다: %s", exc)
+            body["rich_text"][0]["text"]["content"] = (text + " (스크린샷 첨부 실패)")[:1900]
+        try:
+            self.notion._request("POST", "/comments", json=body)
+            return ""
+        except NotionError as exc:
+            log.warning("댓글을 남기지 못했습니다: %s", exc)
+            if "403" in str(exc) or "restricted" in str(exc):
+                return "노션 연결에 '댓글 삽입' 권한이 없어 댓글을 못 남김"
+            return f"댓글 실패: {str(exc)[:120]}"
+
+    def record(self, row: it.Row, kind: str, value: str, text: str, shot: str = "") -> list[str]:
+        """행에 결과를 남깁니다. 경고 목록을 돌려줍니다."""
+        if not self.write:
+            log.info("(쓰기 생략) %s → %s · %s", row.url, value, text)
+            return []
+        url, current, _ = it.read_row(self.notion, row.page_id)
+        if url != row.url or current not in it.RETRY_VALUES:
+            msg = f"처리 중 사람이 행을 바꿔서 기록하지 않음 (지금: URL {'같음' if url == row.url else '바뀜'}, 색인 요청 '{current}')"
+            log.warning("%s — %s", row.url, msg)
+            return [msg]
+        warnings = []
+        warn = self.comment(row.page_id, text, shot)
+        if warn:
+            warnings.append(warn)
+        shape = {"status": {"status": {"name": value}}}.get(kind, {"select": {"name": value}})
+        self.notion.update_page(row.page_id, {it.INDEX_PROP: shape})
+        _, after, _ = it.read_row(self.notion, row.page_id)
+        if after != value:
+            warnings.append(f"상태를 '{value}' 로 바꿨는데 다시 읽으니 '{after}'")
+        return warnings
+
+
+# ── 실행 ───────────────────────────────────────────────────────────────────
+
+
+class Runner:
+    def __init__(
+        self,
+        notion,
+        console_factory: Callable[[str], Any] = Console,
+        state: State | None = None,
+        *,
+        request: bool = True,
+        write: bool = True,
+        sleep: Callable[[float], None] = time.sleep,
+        now: Callable[[], float] = time.time,
+        max_rows: int = MAX_ROWS,
+        budget_min: float = BUDGET_MIN,
+    ):
+        self.notion = notion
+        self.factory = console_factory
+        self.state = state or State(lg_home() / "state" / "index-request.json")
+        self.request = request
+        self.recorder = Recorder(notion, write=write)
+        self.sleep = sleep
+        self.now = now
+        self.max_rows = max_rows
+        self.deadline = now() + budget_min * 60
+        self.stack = ExitStack()
+        self.consoles: dict[str, Any] = {}
+        self.auth_failed: dict[str, str] = {}
+        self.stopped: set[str] = set()
+        self.quota_streak = {k: 0 for k in ACCOUNTS}
+        self.outcomes: list[Outcome] = []
+        self.projects: list[it.Project] = []
+        self.attempted = 0
+
+    # 브라우저
+    def console(self, key: str):
+        if key in self.auth_failed:
+            raise LoginError(self.auth_failed[key])
+        if key not in self.consoles:
+            try:
+                c = self.stack.enter_context(self.factory(key))
+                c.ensure_login()
+            except LoginError as exc:
+                self.auth_failed[key] = str(exc)
+                log.error("[%s] %s", key, exc)
+                raise
+            self.consoles[key] = c
+        return self.consoles[key]
+
+    def relogin(self, key: str) -> bool:
+        try:
+            self.consoles[key].ensure_login()
+            return True
+        except LoginError as exc:
+            self.auth_failed[key] = str(exc)
+            return False
+
+    def inspect(self, key: str, resource: str, url: str) -> Inspection:
+        c = self.console(key)
+        try:
+            return c.inspect(resource, url)
+        except LoginError:
+            # 실행 중에 로그인이 풀렸으면 한 번 다시 로그인합니다.
+            if not self.relogin(key):
+                raise LoginError(self.auth_failed[key])
+            return c.inspect(resource, url)
+
+    # 속성 찾기
+    def probe(self, url: str) -> tuple[str, str, Inspection] | str:
+        """(계정, 속성, 검사 결과) 또는 MISSING / AUTH."""
+        auth_unknown = False
+        for key in ACCOUNT_ORDER:
+            try:
+                self.console(key)
+            except LoginError:
+                auth_unknown = True
+                continue
+            for resource in candidates(url):
+                try:
+                    result = self.inspect(key, resource, url)
+                except LoginError:
+                    auth_unknown = True
+                    break
+                if result.state in ("indexed", "not_indexed"):
+                    log.info("속성 찾음: %s → %s (%s)", url, resource, key)
+                    self.state.learn(key, resource)
+                    return key, resource, result
+        return AUTH if auth_unknown else MISSING
+
+    # 행 하나
+    def process(self, row: it.Row, kind: str) -> Outcome:
+        url, current, type_value = it.read_row(self.notion, row.page_id)
+        if url != row.url or not it.is_eligible(url, current, type_value):
+            return Outcome(row, SKIPPED, "처리 전에 행이 바뀜")
+        row.index_value = current
+
+        ev = self.state.requested_recently(row.page_id, row.url, self.now())
+        if ev:
+            day = datetime.fromtimestamp(ev["at"], KST).strftime("%Y-%m-%d")
+            warns = self.recorder.record(
+                row, kind, it.DONE, f"{day}에 이미 색인 생성을 요청한 기록이 있어 재요청 생략 ({ACCOUNTS[ev['account']]})"
+            )
+            return Outcome(row, DONE_ALREADY, "요청 기록 있음", warns)
+
+        found = self.state.lookup(row.url)
+        inspection: Inspection | None = None
+        for _ in range(2):
+            if found is None:
+                probed = self.probe(row.url)
+                if probed == MISSING:
+                    domain = _host(row.url).removeprefix("www.")
+                    text = (f"속성 없음: {domain}이 growth@lead-gen.team 및 medical@lead-gen.team 계정 "
+                            "Search Console에 미등록. 속성 추가 및 소유권 확인 필요")
+                    return Outcome(row, MISSING, domain, self.recorder.record(row, kind, it.ERROR, text))
+                if probed == AUTH:
+                    return Outcome(row, AUTH, "속성을 찾으려면 로그인이 필요함")
+                key, resource, inspection = probed
+            else:
+                key, resource = found
+
+            if key in self.stopped:
+                return self.limited(row, kind, key, "", "이 계정은 이번 회차에 할당량이 계속 막혀 중단")
+            try:
+                inspection = inspection or self.inspect(key, resource, row.url)
+            except LoginError:
+                return Outcome(row, AUTH, ACCOUNTS[key])
+            if inspection.state in ("no_access", "not_in_property") and found is not None:
+                # 저장해 둔 속성이 더 이상 맞지 않습니다(권한 해제·속성 삭제). 다시 찾습니다.
+                log.warning("%s 속성 %s 가 맞지 않아 다시 찾습니다 (%s)", key, resource, inspection.state)
+                self.state.forget(key, resource)
+                found, inspection = None, None
+                continue
+            break
+
+        if inspection.state not in ("indexed", "not_indexed"):
+            return self.flaky(row, kind, inspection)
+        self.state.clear_flaky(row.page_id, row.url)
+
+        email = ACCOUNTS[key]
+        if inspection.state == "indexed":
+            warns = self.recorder.record(row, kind, it.DONE, "이미 색인된 상태 확인, 재요청 생략", inspection.screenshot)
+            return Outcome(row, DONE_ALREADY, email, warns)
+
+        if not self.request:
+            return Outcome(row, DEFERRED, f"요청하지 않음(--check) · {email} · {resource}")
+        try:
+            return self.request_indexing(row, kind, key, resource)
+        except LoginError:
+            return Outcome(row, AUTH, f"{email} 요청 중 로그인이 풀림")
+
+    def request_indexing(self, row: it.Row, kind: str, key: str, resource: str) -> Outcome:
+        c = self.console(key)
+        email = ACCOUNTS[key]
+        waits = (0,) + QUOTA_WAITS
+        transient_used = False
+        last = None
+        attempt = 0
+        while attempt < len(waits):
+            if waits[attempt]:
+                log.info("할당량 초과 — %d분 뒤 같은 URL 재시도", waits[attempt] // 60)
+                self.sleep(waits[attempt])
+            gap = self.state.data["last_request_at"] + SPACING - self.now()
+            if gap > 0:
+                self.sleep(gap)
+            if attempt or transient_used:
+                inspection = self.inspect(key, resource, row.url)  # 결과 창이 닫혔으니 다시 엽니다
+                if inspection.state == "indexed":
+                    warns = self.recorder.record(row, kind, it.DONE, "이미 색인된 상태 확인, 재요청 생략", inspection.screenshot)
+                    return Outcome(row, DONE_ALREADY, email, warns)
+            last = c.request_indexing()
+            self.state.data["last_request_at"] = self.now()
+            self.state.save()
+
+            if last.state == "requested":
+                self.quota_streak[key] = 0
+                self.state.remember(row.page_id, row.url, "requested", key, self.now())
+                warns = self.recorder.record(
+                    row, kind, it.DONE, f"색인 생성 요청 완료 ({email} · {resource})", last.screenshot
+                )
+                return Outcome(row, DONE_REQUESTED, email, warns)
+            if last.state in ("transient", "error") and not transient_used:
+                transient_used = True  # '문제가 발생했습니다' 는 한 번 더
+                continue
+            if last.state != "quota":
+                break
+            attempt += 1
+
+        if last is not None and last.state == "quota":
+            self.quota_streak[key] += 1
+            if self.quota_streak[key] >= QUOTA_STOP:
+                log.warning("[%s] %d개 URL 연속 할당량 초과 — 이번 회차는 이 계정을 멈춥니다", email, QUOTA_STOP)
+                self.stopped.add(key)
+            return self.limited(row, kind, key, last.screenshot, "할당량 초과 — 3번 시도 후 다음 회차에 다시 요청")
+        return self.flaky(row, kind, last)
+
+    def limited(self, row: it.Row, kind: str, key: str, shot: str, why: str) -> Outcome:
+        if row.index_value == it.LIMITED:
+            return Outcome(row, LIMITED, why)  # 이미 '개수 제한' — 댓글을 또 달지 않습니다
+        warns = self.recorder.record(row, kind, it.LIMITED, f"{why} ({ACCOUNTS[key]})", shot)
+        return Outcome(row, LIMITED, why, warns)
+
+    def flaky(self, row: it.Row, kind: str, result: Any) -> Outcome:
+        text = getattr(result, "text", "") or getattr(result, "state", "")
+        count = self.state.flaky(row.page_id, row.url)
+        if count >= FLAKY_LIMIT:
+            warns = self.recorder.record(
+                row, kind, it.ERROR,
+                f"서치콘솔 화면을 {count}회 연속 확인하지 못해 멈춤: {text[:200]}",
+                getattr(result, "screenshot", ""),
+            )
+            return Outcome(row, ERROR, text[:200], warns)
+        return Outcome(row, ERROR, f"일시 오류 — 다음 회차 재시도 ({count}/{FLAKY_LIMIT}): {text[:150]}")
+
+    # 회차
+    def targets(self) -> list[tuple[it.Row, str]]:
+        self.projects = it.scan(self.notion)
+        rows = []
+        for project in self.projects:
+            for planner in project.planners:
+                rows += [(r, planner.index_kind) for r in planner.eligible]
+        # 지난 회차에 막힌 행이 먼저
+        rows.sort(key=lambda rk: rk[0].index_value != it.LIMITED)
+        return rows
+
+    def run(self) -> list[Outcome]:
+        seen: set[str] = set()
+        with self.stack:
+            for rescan in (False, True):
+                todo = [(r, k) for r, k in self.targets() if r.page_id not in seen]
+                if rescan and todo:
+                    log.info("마지막 확인에서 새 대상 %d개", len(todo))
+                for row, kind in todo:
+                    seen.add(row.page_id)
+                    if self.attempted >= self.max_rows:
+                        self.outcomes.append(Outcome(row, DEFERRED, f"한 회차 {self.max_rows}행 상한"))
+                        continue
+                    if self.now() > self.deadline:
+                        self.outcomes.append(Outcome(row, DEFERRED, "회차 시간 초과"))
+                        continue
+                    try:
+                        outcome = self.process(row, kind)
+                    except NotionError as exc:
+                        outcome = Outcome(row, ERROR, f"노션 오류: {str(exc)[:200]}")
+                    except Exception as exc:  # noqa: BLE001 - 한 행 때문에 회차 전체를 버리지 않습니다
+                        log.exception("처리 실패: %s", row.url)
+                        outcome = Outcome(row, ERROR, f"{type(exc).__name__}: {str(exc)[:200]}")
+                    if outcome.result != SKIPPED:
+                        self.attempted += 1
+                    log.info("%s · %s → %s %s", row.client, row.url, outcome.result, outcome.note)
+                    self.outcomes.append(outcome)
+        return self.outcomes
+
+
+# ── 요약 ───────────────────────────────────────────────────────────────────
+
+
+def summarize(runner: Runner) -> tuple[str, Summary]:
+    outs = [o for o in runner.outcomes if o.result != SKIPPED]
+    done = [o for o in outs if o.done]
+    pending = [o for o in outs if not o.done]
+    by = lambda name: sum(1 for o in pending if o.result == name)  # noqa: E731
+
+    lines = [f"당일 총 색인 필요 링크 수: {len(outs)}개"]
+    for project in runner.projects:
+        n = sum(1 for o in outs if o.row.client == project.name)
+        lines.append(f"- {project.name}: {n}개")
+    lines.append(f"당일 총 색인 완료 링크 수: {len(done)}개"
+                 + (f" (요청 {sum(o.result == DONE_REQUESTED for o in done)}개 / 이미 색인 {sum(o.result == DONE_ALREADY for o in done)}개)" if done else ""))
+    detail = f"개수 제한 {by(LIMITED)}개 / 오류 {by(ERROR)}개 / 속성 없음 {by(MISSING)}개"
+    extra = [(AUTH, by(AUTH)), (DEFERRED, by(DEFERRED))]
+    detail += "".join(f" / {name} {n}개" for name, n in extra if n)
+    lines.append(f"당일 총 색인 미완료 링크 수: {len(pending)}개 ({detail})")
+
+    notes = []
+    for key, msg in runner.auth_failed.items():
+        notes.append(f"🔑 {ACCOUNTS[key]} 로그인 실패 — {msg[:300]}")
+    for key in runner.stopped:
+        notes.append(f"⛔ {ACCOUNTS[key]} 할당량이 계속 막혀 이번 회차 중단")
+    for project in runner.projects:
+        if project.problem:
+            notes.append(f"⚠️ {project.name}: {project.problem}")
+        for planner in project.planners:
+            if planner.problem and "칸 없음" not in planner.problem:
+                notes.append(f"⚠️ {project.name} · {planner.title}: {planner.problem}")
+    for o in outs:
+        mark = "✅" if o.done else "⏸"
+        lines_note = f"{mark} {o.row.client} · {o.row.url} — {o.result}"
+        if o.note and not o.done:
+            lines_note += f" ({o.note[:150]})"
+        notes.append(lines_note)
+        notes += [f"⚠️ {o.row.url} — {w}" for w in o.warnings]
+
+    text = "\n".join(lines + ([""] + notes if notes else []))
+    if runner.auth_failed and not done:
+        result = "실패"
+    elif pending and done:
+        result = "부분 성공"
+    elif pending:
+        result = "실패" if any(o.result in (ERROR, MISSING, AUTH) for o in pending) else "부분 성공"
+    elif done:
+        result = "성공"
+    else:
+        result = "실패" if runner.auth_failed else "대상 없음"
+    return text, Summary(result=result, count=len(done), detail=text)
+
+
+def write_runlog(notion, summary: Summary, minutes: float) -> None:
+    defaults = json.loads((Path(__file__).resolve().parents[2] / "config" / "defaults.json").read_text(encoding="utf-8"))
+    cfg = RunLogConfig(**{**defaults.get("run_log", {}), "stage": STAGE})
+    RunLogger(cfg, "전체", notion).write([], summary=summary, duration_min=minutes)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m notionwp.index_run", description="서치콘솔 색인 요청 루틴")
+    parser.add_argument("--dry-run", action="store_true", help="브라우저 없이 대상만 출력")
+    parser.add_argument("--check", action="store_true", help="로그인·URL 검사까지만 (요청·노션 쓰기 없음)")
+    parser.add_argument("--max-rows", type=int, default=MAX_ROWS)
+    parser.add_argument("--no-log", action="store_true", help="노션 실행 로그를 남기지 않음")
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(levelname)-7s %(message)s", datefmt="%H:%M:%S")
+
+    token = os.environ.get("NOTION_TOKEN", "")
+    if not token:
+        print("NOTION_TOKEN 이 없습니다")
+        return 2
+    notion = it.client(token)
+    started = time.time()
+
+    if args.dry_run:
+        try:
+            projects = it.scan(notion)
+        except NotionError as exc:
+            print(f"프로젝트 표를 읽지 못했습니다: {exc}")
+            return 1
+        for p in projects:
+            print(f"■ {p.name}" + (f"  ⚠️ {p.problem}" if p.problem else ""))
+            for pl in p.planners:
+                print(f"   - {pl.title}: 행 {pl.rows_total}개, 대상 {len(pl.eligible)}개" + (f"  ⚠️ {pl.problem}" if pl.problem else ""))
+                for r in pl.eligible:
+                    print(f"       [{r.index_value}] {r.url}")
+        return 0
+
+    runner = Runner(notion, request=not args.check, write=not args.check, max_rows=args.max_rows)
+    try:
+        runner.run()
+    except NotionError as exc:
+        summary = Summary(result="실패", count=0, detail=f"❌ 실행 중단 — {str(exc)[:800]}")
+        print(summary.detail)
+        if not (args.check or args.no_log):
+            write_runlog(notion, summary, (time.time() - started) / 60)
+        return 1
+    text, summary = summarize(runner)
+    print("\n" + text)
+    if not (args.check or args.no_log):
+        write_runlog(notion, summary, (time.time() - started) / 60)
+    return 0 if summary.result in ("성공", "대상 없음", "부분 성공") else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
