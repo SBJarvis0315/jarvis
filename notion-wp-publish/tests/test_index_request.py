@@ -141,12 +141,15 @@ def test_scan_reads_projects_and_filters_rows():
         _row("d", "https://clearseouleye.com/blog/3", kind="네이버 블로그"),
         _row("e", "", index="대기"),
         _row("f", "https://clearseouleye.com/blog/4", index="개수 제한"),
+        {**_row("g", "https://clearseouleye.com/blog/5"),
+         "properties": {**_row("g", "https://clearseouleye.com/blog/5")["properties"],
+                        "게시판": {"type": "select", "select": {"name": "네이버"}}}},
     ])
     projects = it.scan(notion)
     assert notion.project_filter["and"][0]["multi_select"]["contains"] == "Medical"
     assert notion.project_filter["and"][1]["status"]["equals"] == "진행 중"
     planner = projects[0].planners[0]
-    assert planner.rows_total == 6
+    assert planner.rows_total == 7
     assert [r.page_id for r in planner.eligible] == ["a", "f"]
 
 

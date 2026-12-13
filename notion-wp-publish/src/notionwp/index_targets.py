@@ -37,6 +37,8 @@ PLANNER_MARK = "피드백 플래너"
 INDEX_PROP = "색인 요청"
 URL_PROP = "URL"
 TYPE_PROP = "유형"
+#: 게시판이 '네이버' 인 행도 서치콘솔 대상이 아닙니다(운영 가이드 기준). 유형과 함께 봅니다.
+BOARD_PROP = "게시판"
 WAITING = "대기"
 #: 지난 회차에 구글 할당량에 막힌 행. 다음 회차에 다시 시도합니다(상태 파일이 없어져도 이어지게
 #: 노션 값 자체를 기준으로 삼습니다).
@@ -180,6 +182,11 @@ def _value(prop: dict[str, Any] | None) -> str:
     return napi.read_text(prop).strip()
 
 
+def _kind(props: dict[str, Any]) -> str:
+    """유형과 게시판을 함께 — 둘 중 하나라도 '네이버' 면 대상이 아닙니다."""
+    return " / ".join(v for v in (_value(props.get(TYPE_PROP)), _value(props.get(BOARD_PROP))) if v)
+
+
 def is_eligible(url: str, index_value: str, type_value: str) -> bool:
     return (
         bool(url)
@@ -210,7 +217,7 @@ def scan_planner(notion: NotionClient, project: str, db_id: str, title: str) -> 
         props = row.get("properties") or {}
         url = _value(props.get(URL_PROP))
         value = _value(props.get(INDEX_PROP))
-        kind = _value(props.get(TYPE_PROP))
+        kind = _kind(props)
         if not is_eligible(url, value, kind):
             continue
         title_prop = next((p for p in props.values() if p.get("type") == "title"), None)
@@ -250,4 +257,4 @@ def read_row(notion: NotionClient, page_id: str) -> tuple[str, str, str]:
     props = page.get("properties") or {}
     if page.get("archived") or page.get("in_trash"):
         return "", "", ""
-    return _value(props.get(URL_PROP)), _value(props.get(INDEX_PROP)), _value(props.get(TYPE_PROP))
+    return _value(props.get(URL_PROP)), _value(props.get(INDEX_PROP)), _kind(props)
