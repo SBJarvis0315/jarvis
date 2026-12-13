@@ -405,3 +405,47 @@ def test_session_expiring_during_probe_is_auth_not_missing(tmp_path):
     out = runner.run()
     assert out[0].result == ir.AUTH
     assert notion.updates == []
+
+
+# ── 결과 메일 ────────────────────────────────────────────────────────────────
+
+
+def test_mail_subject_flags_login_problem_first():
+    assert ir.mail_subject("실패", 0, 3, ["growth"], when="12/13 09:00") == \
+        "[색인 요청] 🔑 로그인 필요 — growth@lead-gen.team · 12/13 09:00"
+    assert ir.mail_subject("성공", 2, 2, [], when="12/13 20:00") == "[색인 요청] 12/13 20:00 성공 · 완료 2/2개"
+    assert ir.mail_subject("실행 중단", 0, 0, [], check=True, when="t") == "[색인 요청] (시험) ❌ 실행 중단 · t"
+    assert "gsc-screen-login.sh medical" in ir.mail_body("요약", ["medical"])
+
+
+def test_mailer_sends_over_starttls_and_skips_without_address():
+    from notionwp import mailer
+
+    sent = {}
+
+    class FakeSMTP:
+        def __init__(self, host, port, timeout):
+            sent["where"] = (host, port)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return None
+
+        def starttls(self, context):
+            sent["tls"] = True
+
+        def login(self, user, password):
+            sent["login"] = (user, password)
+
+        def send_message(self, msg):
+            sent["to"] = msg["To"]
+            sent["subject"] = msg["Subject"]
+
+    env = {"MAIL_TO": "a@example.com, b@example.com", "SMTP_USER": "bot@example.com", "SMTP_PASSWORD": "abcd efgh ijkl mnop"}
+    assert mailer.send("제목", "본문", env=env, smtp_cls=FakeSMTP)
+    assert sent == {"where": ("smtp.gmail.com", 587), "tls": True, "login": ("bot@example.com", "abcdefghijklmnop"),
+                    "to": "a@example.com, b@example.com", "subject": "제목"}
+    assert not mailer.send("제목", "본문", env={}, smtp_cls=FakeSMTP)
+    assert not mailer.send("제목", "본문", env={"MAIL_TO": "a@example.com"}, smtp_cls=FakeSMTP)

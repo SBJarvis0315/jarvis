@@ -49,12 +49,17 @@ main() {
   fi
   pip install -q -r "$repo/notion-wp-publish/requirements.txt" || echo "(파이썬 패키지 확인 실패 — 계속 진행)"
 
-  export LG_HOME="$lg_home"
+  export LG_HOME="$lg_home" LG_RUN_LOG="$log"
   export PYTHONPATH="$repo/notion-wp-publish/src"
   cd "$repo/notion-wp-publish" || return 1
   # 구글은 화면 없는 브라우저의 로그인을 자주 막아, 가상 화면(xvfb) 위에서 띄웁니다.
   xvfb-run -a --server-args="-screen 0 1366x900x24" python -m notionwp.index_run "$@"
   local status=$?
+
+  # 파이썬이 결과 메일을 못 보낸 채 끝났으면(시작 전 오류 등) 기록 끝부분이라도 보냅니다.
+  if [ "$status" -ne 0 ] && ! grep -q "결과 메일을" "$log"; then
+    tail -40 "$log" | python -m notionwp.mailer --send "[색인 요청] ❌ 서버 실행 오류 · $(date '+%m/%d %H:%M')" || true
+  fi
 
   find "$log_dir" -name '*.log' -mtime +30 -delete 2>/dev/null
   find "$log_dir/gsc" -name '*.png' -mtime +14 -delete 2>/dev/null

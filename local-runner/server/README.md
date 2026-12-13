@@ -108,6 +108,7 @@ aside 와 같은 규칙(회차당 20행, 요청 간 120초, 이미 등록된 URL
 | `browser/` | 두 계정의 로그인 상태(쿠키). 권한 700 |
 | `state/index-request.json` | 찾은 속성, 요청 기록(같은 URL 두 번 요청 방지), 마지막 요청 시각 |
 | `logs/*색인-요청.log`, `logs/gsc/*.png` | 회차 기록과 스크린샷(14일) |
+| `secrets.env` 의 `MAIL_TO` · `SMTP_USER` · `SMTP_PASSWORD` | (선택) 매 회차 결과 메일. 로그인이 풀리면 제목이 `🔑 로그인 필요` 로 시작하고 본문에 다시 로그인하는 법이 들어 있습니다 |
 
 ## 설치 (썸네일 루틴이 이미 깔린 서버에서, 약 10분)
 
@@ -144,3 +145,14 @@ sudo bash /home/automation/leadgen-automation/jarvis/local-runner/server/gsc-scr
 
 내 컴퓨터 브라우저에서 `http://localhost:6080/vnc.html` → 연결 → 서버 크롬 화면에서 구글이 묻는 확인만 마칩니다.
 화면은 SSH 터널로만 보이고, 끝나면 닫힙니다.
+
+### 결과 메일
+
+`install-index.sh` 가 받을 주소, 보내는 Gmail 주소, 그 계정의 **앱 비밀번호**(16자리,
+https://myaccount.google.com/apppasswords 에서 생성 — 2단계 인증이 켜져 있어야 보입니다)를 묻고 시험 메일을 보냅니다.
+나중에 바꾸려면 `secrets.env` 의 `MAIL_TO` · `SMTP_USER` · `SMTP_PASSWORD` 를 고치고 시험:
+
+```bash
+sudo -u automation -H bash -lc "set -a; . ~/leadgen-automation/secrets.env; set +a; \
+  PYTHONPATH=~/leadgen-automation/jarvis/notion-wp-publish/src ~/leadgen-automation/venv/bin/python -m notionwp.mailer --test"
+```

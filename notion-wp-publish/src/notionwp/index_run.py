@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import index_targets as it
+from . import mailer
 from .config import RunLogConfig
 from .gsc import ACCOUNTS, Console, Inspection, LoginError, lg_home
 from .notion_api import NotionError
@@ -590,12 +591,42 @@ def write_runlog(notion, summary: Summary, minutes: float) -> None:
     RunLogger(cfg, "전체", notion).write([], summary=summary, duration_min=minutes)
 
 
+LOGIN_HELP = """\
+로그인 다시 하는 법 (한 번만 하면 됩니다)
+  1) 맥북 터미널:  ssh -L 6080:localhost:6080 root@158.247.222.238
+  2) 그 창에서:    sudo bash /home/automation/leadgen-automation/jarvis/local-runner/server/gsc-screen-login.sh {account}
+  3) 맥북 브라우저: http://localhost:6080/vnc.html → 연결 → 구글이 묻는 확인만 마치기
+로그인이 막힌 동안 행은 건드리지 않았으니, 로그인 후 다음 회차가 이어서 처리합니다."""
+
+
+def mail_subject(result: str, done: int, total: int, auth_failed: list[str], *, check: bool = False,
+                 when: str = "") -> str:
+    when = when or datetime.now(KST).strftime("%m/%d %H:%M")
+    head = "[색인 요청]" + (" (시험)" if check else "")
+    if auth_failed:
+        who = ", ".join(ACCOUNTS[k] for k in auth_failed)
+        return f"{head} 🔑 로그인 필요 — {who} · {when}"
+    if result == "실행 중단":
+        return f"{head} ❌ 실행 중단 · {when}"
+    return f"{head} {when} {result} · 완료 {done}/{total}개"
+
+
+def mail_body(text: str, auth_failed: list[str]) -> str:
+    parts = [text]
+    for key in auth_failed:
+        parts.append(LOGIN_HELP.format(account=key))
+    if os.environ.get("LG_RUN_LOG"):
+        parts.append(f"서버 기록: {os.environ['LG_RUN_LOG']}")
+    return "\n\n".join(parts)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m notionwp.index_run", description="서치콘솔 색인 요청 루틴")
     parser.add_argument("--dry-run", action="store_true", help="브라우저 없이 대상만 출력")
     parser.add_argument("--check", action="store_true", help="로그인·URL 검사까지만 (요청·노션 쓰기 없음)")
     parser.add_argument("--max-rows", type=int, default=MAX_ROWS)
     parser.add_argument("--no-log", action="store_true", help="노션 실행 로그를 남기지 않음")
+    parser.add_argument("--no-mail", action="store_true", help="결과 메일을 보내지 않음")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(levelname)-7s %(message)s", datefmt="%H:%M:%S")
 
@@ -620,19 +651,29 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"       [{r.index_value}] {r.url}")
         return 0
 
+    def mail(subject: str, body: str) -> None:
+        if not args.no_mail:
+            mailer.send(subject, body)
+
     runner = Runner(notion, request=not args.check, write=not args.check, max_rows=args.max_rows)
     try:
         runner.run()
-    except NotionError as exc:
-        summary = Summary(result="실패", count=0, detail=f"❌ 실행 중단 — {str(exc)[:800]}")
+    except Exception as exc:  # noqa: BLE001 - 어떤 이유로 멈춰도 메일·로그는 남깁니다
+        log.exception("실행 중단")
+        summary = Summary(result="실패", count=0, detail=f"❌ 실행 중단 — {type(exc).__name__}: {str(exc)[:800]}")
         print(summary.detail)
         if not (args.check or args.no_log):
             write_runlog(notion, summary, (time.time() - started) / 60)
+        failed = sorted(runner.auth_failed)
+        mail(mail_subject("실행 중단", 0, 0, failed, check=args.check), mail_body(summary.detail, failed))
         return 1
     text, summary = summarize(runner)
     print("\n" + text)
     if not (args.check or args.no_log):
         write_runlog(notion, summary, (time.time() - started) / 60)
+    total = sum(1 for o in runner.outcomes if o.result != SKIPPED)
+    failed = sorted(runner.auth_failed)
+    mail(mail_subject(summary.result, summary.count, total, failed, check=args.check), mail_body(text, failed))
     return 0 if summary.result in ("성공", "대상 없음", "부분 성공") else 1
 
 
