@@ -587,7 +587,8 @@ def summarize(runner: Runner) -> tuple[str, Summary]:
 
 def write_runlog(notion, summary: Summary, minutes: float) -> None:
     defaults = json.loads((Path(__file__).resolve().parents[2] / "config" / "defaults.json").read_text(encoding="utf-8"))
-    cfg = RunLogConfig(**{**defaults.get("run_log", {}), "stage": STAGE})
+    # 색인 요청은 자동화 운영센터의 '발행 URL 자동 색인 요청 실행 로그' 에 따로 남깁니다.
+    cfg = RunLogConfig(**{**defaults.get("index_run_log", {}), "stage": STAGE})
     RunLogger(cfg, "전체", notion).write([], summary=summary, duration_min=minutes)
 
 

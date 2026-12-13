@@ -3,8 +3,8 @@
 보내는 순서
   1. 서치콘솔 때문에 서버 브라우저에 이미 로그인돼 있는 구글 계정(growth → medical)의 Gmail 로 보냅니다.
      앱 비밀번호·추가 2단계 인증 같은 설정이 필요 없습니다.
-  2. 두 계정 모두 로그인이 풀려 메일을 못 보내면(가장 알려야 할 때), 노션 실행 로그에 받는 사람을
-     @멘션한 줄을 남깁니다 — 노션 앱 알림과 노션 알림 메일이 갑니다. 받는 주소가 노션 사용자이고,
+  2. 두 계정 모두 로그인이 풀려 메일을 못 보내면(가장 알려야 할 때), 노션 '발행 URL 자동 색인 요청 실행 로그' 에
+     받는 사람을 @멘션한 줄을 남깁니다 — 노션 앱 알림과 노션 알림 메일이 갑니다. 받는 주소가 노션 사용자이고,
      노션 연결에 '사용자 정보 읽기(이메일 포함)' 권한이 있을 때만 됩니다.
   (선택) secrets.env 에 SMTP_USER·SMTP_PASSWORD 를 넣어 두면 그걸 가장 먼저 씁니다(mailer.py).
 
@@ -55,7 +55,7 @@ def via_gmail(to: list[str], subject: str, body: str, *, skip=(), factory: Calla
 
 def _runlog_db() -> str:
     defaults = Path(__file__).resolve().parents[2] / "config" / "defaults.json"
-    return json.loads(defaults.read_text(encoding="utf-8")).get("run_log", {}).get("database_id", "")
+    return json.loads(defaults.read_text(encoding="utf-8")).get("index_run_log", {}).get("database_id", "")
 
 
 def via_notion(notion, to: list[str], subject: str, body: str) -> bool:
@@ -88,6 +88,7 @@ def via_notion(notion, to: list[str], subject: str, body: str) -> bool:
                 "실행일시": {"date": {"start": now.isoformat()}},
                 "고객사": {"rich_text": [{"type": "text", "text": {"content": "전체"}}]},
                 "결과": {"select": {"name": "실패"}},
+                "단계": {"select": {"name": "알림"}},
             },
             "children": [{"object": "block", "type": "paragraph", "paragraph": {"rich_text": rich}}],
         })

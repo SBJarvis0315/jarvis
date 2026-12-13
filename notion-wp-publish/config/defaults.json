@@ -46,6 +46,10 @@
     "database_id": "3b368fa2-06ff-81e7-9451-c0241aa263fb",
     "stage": "워드프레스 발행"
   },
+  "index_run_log": {
+    "database_id": "43568fa2-06ff-81d7-8202-e7b7f498e27c",
+    "stage": "색인 요청"
+  },
   "render": {
     "spacer_height": 20,
     "spacer_before_headings": true,
