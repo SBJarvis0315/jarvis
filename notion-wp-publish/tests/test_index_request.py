@@ -407,101 +407,40 @@ def test_session_expiring_during_probe_is_auth_not_missing(tmp_path):
     assert notion.updates == []
 
 
-# ── 결과 메일 ────────────────────────────────────────────────────────────────
+# ── 실행 로그 ────────────────────────────────────────────────────────────────
 
 
-def test_mail_subject_flags_login_problem_first():
-    assert ir.mail_subject("실패", 0, 3, ["growth"], when="12/13 09:00") == \
-        "[색인 요청] 🔑 로그인 필요 — growth@lead-gen.team · 12/13 09:00"
-    assert ir.mail_subject("성공", 2, 2, [], when="12/13 20:00") == "[색인 요청] 12/13 20:00 성공 · 완료 2/2개"
-    assert ir.mail_subject("실행 중단", 0, 0, [], check=True, when="t") == "[색인 요청] (시험) ❌ 실행 중단 · t"
-    assert "gsc-screen-login.sh medical" in ir.mail_body("요약", ["medical"])
+def test_log_title_and_mention_on_login_failure():
+    assert ir.log_title("2026-12-13 09:00") == "2026-12-13 09:00 색인 요청"
+    assert ir.log_title("t", auth_failed=["growth"], check=True) == "t 색인 요청 (시험) 🔑 로그인 필요 — growth@lead-gen.team"
+    blocks = ir.log_blocks("요약", ["medical"], ["u1"])
+    assert blocks[0]["callout"]["rich_text"][0]["mention"]["user"]["id"] == "u1"
+    assert "gsc-screen-login.sh medical" in blocks[1]["paragraph"]["rich_text"][0]["text"]["content"]
+    assert ir.log_blocks("요약")[0]["paragraph"]["rich_text"][0]["text"]["content"] == "요약"
 
 
-def test_mailer_sends_over_starttls_and_skips_without_address():
-    from notionwp import mailer
-
-    sent = {}
-
-    class FakeSMTP:
-        def __init__(self, host, port, timeout):
-            sent["where"] = (host, port)
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return None
-
-        def starttls(self, context):
-            sent["tls"] = True
-
-        def login(self, user, password):
-            sent["login"] = (user, password)
-
-        def send_message(self, msg):
-            sent["to"] = msg["To"]
-            sent["subject"] = msg["Subject"]
-
-    env = {"MAIL_TO": "a@example.com, b@example.com", "SMTP_USER": "bot@example.com", "SMTP_PASSWORD": "abcd efgh ijkl mnop"}
-    assert mailer.send("제목", "본문", env=env, smtp_cls=FakeSMTP)
-    assert sent == {"where": ("smtp.gmail.com", 587), "tls": True, "login": ("bot@example.com", "abcdefghijklmnop"),
-                    "to": "a@example.com, b@example.com", "subject": "제목"}
-    assert not mailer.send("제목", "본문", env={}, smtp_cls=FakeSMTP)
-    assert not mailer.send("제목", "본문", env={"MAIL_TO": "a@example.com"}, smtp_cls=FakeSMTP)
-
-
-# ── 알림 (받을 주소만으로) ───────────────────────────────────────────────────
-
-
-class MailConsole:
-    sent: list = []
-
-    def __init__(self, key, logged_in=True):
-        self.key, self.ok = key, logged_in
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return None
-
-    def ensure_login(self, approve_wait=60):
-        if not self.ok:
-            raise LoginError("풀림")
-
-    def send_mail(self, to, subject, body):
-        MailConsole.sent.append((self.key, to, subject))
-
-
-def test_notify_uses_logged_in_gmail_and_skips_blocked_account():
-    from notionwp import notify
-
-    MailConsole.sent = []
-    env = {"MAIL_TO": "me@example.com"}
-    how = notify.send("제목", "본문", skip=("growth",), env=env, factory=lambda k: MailConsole(k))
-    assert how == "gmail:medical"
-    assert MailConsole.sent == [("medical", "me@example.com", "제목")]
-    assert notify.send("제목", "본문", env={}, factory=lambda k: MailConsole(k)) == ""
-
-
-def test_notify_falls_back_to_notion_mention_when_both_logins_fail():
-    from notionwp import notify
+def test_write_runlog_goes_to_index_log_db_with_mention(monkeypatch):
+    from notionwp.runlog import Summary
 
     class N:
-        pages = []
+        def __init__(self):
+            self.pages = []
 
         def _request(self, method, path, **kw):
             if path == "/users":
-                return {"results": [{"id": "u1", "person": {"email": "Me@Example.com"}}, {"id": "bot", "bot": {}}]}
-            if path == "/pages":
-                self.pages.append(kw["json"])
-                return {}
-            raise AssertionError(path)
+                return {"results": [{"id": "u1", "person": {"email": "Me@Example.com"}}]}
+            self.pages.append(kw["json"])
+            return {}
 
+    monkeypatch.setenv("MAIL_TO", "me@example.com")
     n = N()
-    how = notify.send("🔑 로그인 필요", "본문", env={"MAIL_TO": "me@example.com"}, notion=n,
-                      factory=lambda k: MailConsole(k, logged_in=False))
-    assert how == "notion"
-    rich = n.pages[0]["children"][0]["paragraph"]["rich_text"]
-    assert rich[0]["mention"]["user"]["id"] == "u1"
+    ir.write_runlog(n, Summary("실패", 0, "상세"), 1.5, auth_failed=["growth"])
+    page = n.pages[0]
+    assert page["parent"]["database_id"] == "43568fa2-06ff-81d7-8202-e7b7f498e27c"
+    assert "🔑 로그인 필요" in page["properties"]["실행"]["title"][0]["text"]["content"]
+    assert page["properties"]["단계"]["select"]["name"] == "색인 요청"
+    assert page["children"][0]["callout"]["rich_text"][0]["mention"]["user"]["id"] == "u1"
+
+    n2 = N()
+    ir.write_runlog(n2, Summary("성공", 2, "상세"), 1.0)
+    assert len(n2.pages) == 1 and n2.pages[0]["children"][0]["type"] == "paragraph"  # 평소엔 멘션 없음

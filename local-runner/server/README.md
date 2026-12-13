@@ -108,7 +108,7 @@ aside 와 같은 규칙(회차당 20행, 요청 간 120초, 이미 등록된 URL
 | `browser/` | 두 계정의 로그인 상태(쿠키). 권한 700 |
 | `state/index-request.json` | 찾은 속성, 요청 기록(같은 URL 두 번 요청 방지), 마지막 요청 시각 |
 | `logs/*색인-요청.log`, `logs/gsc/*.png` | 회차 기록과 스크린샷(14일) |
-| `secrets.env` 의 `MAIL_TO` | 매 회차 결과 메일을 받을 주소. 로그인이 풀리면 제목이 `🔑 로그인 필요` 로 시작하고 본문에 다시 로그인하는 법이 들어 있습니다 |
+| `secrets.env` 의 `MAIL_TO` | 로그인이 풀렸을 때 실행 로그에서 @멘션할 사람의 노션 계정 이메일 |
 
 ## 설치 (썸네일 루틴이 이미 깔린 서버에서, 약 10분)
 
@@ -146,18 +146,9 @@ sudo bash /home/automation/leadgen-automation/jarvis/local-runner/server/gsc-scr
 내 컴퓨터 브라우저에서 `http://localhost:6080/vnc.html` → 연결 → 서버 크롬 화면에서 구글이 묻는 확인만 마칩니다.
 화면은 SSH 터널로만 보이고, 끝나면 닫힙니다.
 
-### 결과 메일
+### 실행 로그와 로그인 알림
 
-받을 주소(`MAIL_TO`)만 있으면 됩니다. `install-index.sh` 가 묻고 시험 메일을 보냅니다.
-
-- 서버 브라우저에 이미 로그인돼 있는 growth(안 되면 medical) 계정의 **Gmail 로** 보냅니다. 앱 비밀번호·추가 인증이 필요 없습니다.
-- 두 계정 모두 로그인이 풀려 Gmail 로 못 보내면, 노션 자동화 운영센터의 **'발행 URL 자동 색인 요청 실행 로그'** 에 받는 사람을 **@멘션** 한 줄(🔔)을 남깁니다 →
-  노션 앱 알림과 노션 알림 메일이 갑니다(받는 주소가 노션 사용자일 때).
-- 받는 주소를 바꾸려면 `secrets.env` 의 `MAIL_TO` 를 고칩니다. 시험:
-
-```bash
-sudo -u automation -H bash -lc "set -a; . ~/leadgen-automation/secrets.env; set +a; export LG_HOME=~/leadgen-automation \
-  PYTHONPATH=~/leadgen-automation/jarvis/notion-wp-publish/src; xvfb-run -a ~/leadgen-automation/venv/bin/python -m notionwp.notify --test"
-```
-
-(선택) 별도 Gmail 앱 비밀번호를 쓰고 싶으면 `SMTP_USER` · `SMTP_PASSWORD` 를 넣으면 그걸 먼저 씁니다.
+메일은 보내지 않습니다. 회차마다(시험 `--check` 포함) 노션 자동화 운영센터의
+**'발행 URL 자동 색인 요청 실행 로그'** 에 한 줄이 남습니다(결과·처리 건수·고객사별 요약).
+구글 로그인이 풀리면 그 줄 제목에 `🔑 로그인 필요` 가 붙고, 본문 맨 위에서 `MAIL_TO`(노션 계정 이메일)의
+사람을 **@멘션** 해 노션 알림이 갑니다. 다시 로그인하는 방법도 그 줄 본문에 있습니다.

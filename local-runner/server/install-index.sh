@@ -7,9 +7,9 @@
 #
 # 하는 일
 #   1. 가상 화면(xvfb)·한글 글꼴·화면 로그인 도구 설치
-#   2. 구글 계정 비밀번호(growth·medical)와 결과 받을 메일 주소를 secrets.env 에 저장
+#   2. 구글 계정 비밀번호(growth·medical)와 로그인 알림 받을 노션 이메일을 secrets.env 에 저장
 #   3. 두 계정 첫 로그인 (휴대폰 승인이 필요하면 안내합니다)
-#   4. 매일 09:00 · 20:00 · 22:00 자동 실행 등록 (+ 받을 주소를 넣으면 매 회차 결과 메일)
+#   4. 매일 09:00 · 20:00 · 22:00 자동 실행 등록 (회차마다 노션 '발행 URL 자동 색인 요청 실행 로그' 에 한 줄)
 main() {
   set -euo pipefail
   RUN_USER="automation"
@@ -81,8 +81,8 @@ PY
   chown "$RUN_USER:$RUN_USER" "$SECRETS"; chmod 600 "$SECRETS"
 
   if ! has_key MAIL_TO; then
-    echo "  매 회차 결과(로그인 풀림 포함)를 받을 메일 주소 — 여러 개면 쉼표로, 안 받으려면 그냥 엔터"
-    read -rp "  받을 주소: " mail_to
+    echo "  구글 로그인이 풀렸을 때 노션에서 @멘션 알림을 받을 사람의 '노션 계정 이메일' — 여러 명이면 쉼표로, 생략은 엔터"
+    read -rp "  노션 이메일: " mail_to
     upsert MAIL_TO "$mail_to"
   fi
   chown "$RUN_USER:$RUN_USER" "$SECRETS"; chmod 600 "$SECRETS"
@@ -103,13 +103,6 @@ PY
 MSG
     fi
   done
-
-  if [ -n "$(value_of MAIL_TO)" ]; then
-    echo "— 결과 알림 시험 (로그인된 구글 계정의 Gmail 로 보냅니다)"
-    as_user "set -a; . '$SECRETS'; set +a; export LG_HOME='$LG_HOME' PYTHONPATH='$REPO/notion-wp-publish/src'; \
-        cd '$REPO/notion-wp-publish' && xvfb-run -a --server-args='-screen 0 1366x900x24' \
-        '$LG_HOME/venv/bin/python' -m notionwp.notify --test" || echo "  ⚠ 시험 알림 실패 — 위 메시지를 확인하세요"
-  fi
 
   say "4/4 매일 09:00 · 20:00 · 22:00 자동 실행 등록"
   cat > /etc/systemd/system/$UNIT.service <<UNITEOF

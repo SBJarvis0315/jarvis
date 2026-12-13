@@ -56,10 +56,9 @@ main() {
   xvfb-run -a --server-args="-screen 0 1366x900x24" python -m notionwp.index_run "$@"
   local status=$?
 
-  # 파이썬이 결과 메일을 못 보낸 채 끝났으면(시작 전 오류 등) 기록 끝부분이라도 보냅니다.
-  if [ "$status" -ne 0 ] && ! grep -q "결과 메일을" "$log"; then
-    tail -40 "$log" | xvfb-run -a --server-args="-screen 0 1366x900x24" \
-      python -m notionwp.notify --send "[색인 요청] ❌ 서버 실행 오류 · $(date '+%m/%d %H:%M')" || true
+  # 파이썬이 실행 로그를 못 남긴 채 끝났으면(시작 전 오류 등) 기록 끝부분이라도 노션에 남깁니다.
+  if [ "$status" -ne 0 ] && ! grep -q "실행 로그를 남" "$log"; then
+    tail -40 "$log" | python -m notionwp.index_run --log-failure || true
   fi
 
   find "$log_dir" -name '*.log' -mtime +30 -delete 2>/dev/null
