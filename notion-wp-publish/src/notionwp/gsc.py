@@ -402,7 +402,7 @@ class Console:
         page.goto(f"https://mail.google.com/mail/?view=cm&fs=1&tf=1&hl=ko&{query}", wait_until="domcontentloaded")
         if "accounts.google.com" in page.url or "workspace.google.com" in page.url:
             raise MailError(f"{self.email} Gmail 에 로그인돼 있지 않습니다")
-        send = page.get_by_role("button", name=re.compile(r"^(보내기|Send)\b"))
+        send = page.get_by_role("button", name=re.compile(r"^\s*(보내기|Send)[\s\u202a]*(\(|$)"))
         deadline = time.time() + timeout
         while time.time() < deadline:
             try:
@@ -410,8 +410,15 @@ class Console:
                     break
             except Exception:  # noqa: BLE001
                 pass
-            # 처음 여는 Gmail 의 안내 창은 닫습니다.
-            page.keyboard.press("Escape")
+            # 처음 여는 Gmail 의 안내 창은 버튼으로 닫습니다. (Esc 는 쓰기 창까지 닫을 수 있어 쓰지 않습니다)
+            for label in ("확인", "닫기", "다음", "OK", "Got it", "Next", "Close"):
+                try:
+                    button = page.get_by_role("button", name=label, exact=True)
+                    if button.first.is_visible():
+                        button.first.click()
+                        break
+                except Exception:  # noqa: BLE001
+                    continue
             page.wait_for_timeout(2000)
         else:
             raise MailError(f"Gmail 쓰기 화면을 열지 못했습니다 (스크린샷 {self.shot('mail-compose')})")
