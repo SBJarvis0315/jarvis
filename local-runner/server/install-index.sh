@@ -7,9 +7,9 @@
 #
 # 하는 일
 #   1. 가상 화면(xvfb)·한글 글꼴·화면 로그인 도구 설치
-#   2. 구글 계정 비밀번호(growth·medical)를 secrets.env 에 저장 — 화면에 보이지 않게 입력받습니다
+#   2. 구글 계정 비밀번호(growth·medical)와 결과 받을 메일 주소를 secrets.env 에 저장
 #   3. 두 계정 첫 로그인 (휴대폰 승인이 필요하면 안내합니다)
-#   4. 매일 09:00 · 20:00 · 22:00 자동 실행 등록 (+ 선택: 매 회차 결과 메일)
+#   4. 매일 09:00 · 20:00 · 22:00 자동 실행 등록 (+ 받을 주소를 넣으면 매 회차 결과 메일)
 main() {
   set -euo pipefail
   RUN_USER="automation"
@@ -80,26 +80,12 @@ PY
   done
   chown "$RUN_USER:$RUN_USER" "$SECRETS"; chmod 600 "$SECRETS"
 
-  say "결과 메일 (매 회차 결과·로그인 문제를 메일로 받기)"
   if ! has_key MAIL_TO; then
-    echo "  결과를 받을 메일 주소 (여러 개면 쉼표로, 안 받으려면 그냥 엔터):"
+    echo "  매 회차 결과(로그인 풀림 포함)를 받을 메일 주소 — 여러 개면 쉼표로, 안 받으려면 그냥 엔터"
     read -rp "  받을 주소: " mail_to
     upsert MAIL_TO "$mail_to"
-    if [ -n "$mail_to" ]; then
-      echo "  보내는 데 쓸 Gmail 주소와 그 계정의 '앱 비밀번호'(16자리)가 필요합니다."
-      echo "  앱 비밀번호 만들기: 그 Gmail 로 https://myaccount.google.com/apppasswords → 이름 아무거나 → 만들기"
-      read -rp "  보내는 Gmail 주소: " smtp_user
-      read -rsp "  앱 비밀번호(16자리): " smtp_pw; echo
-      upsert SMTP_USER "$smtp_user"; upsert SMTP_PASSWORD "$smtp_pw"; unset smtp_pw
-    fi
-  else
-    echo "  메일 설정: 이미 있음 (바꾸려면 secrets.env 의 MAIL_TO·SMTP_USER·SMTP_PASSWORD)"
   fi
   chown "$RUN_USER:$RUN_USER" "$SECRETS"; chmod 600 "$SECRETS"
-  if [ -n "$(value_of MAIL_TO)" ]; then
-    as_user "set -a; . '$SECRETS'; set +a; PYTHONPATH='$REPO/notion-wp-publish/src' '$LG_HOME/venv/bin/python' -m notionwp.mailer --test" \
-      || echo "  ⚠ 시험 메일 실패 — 앱 비밀번호를 확인하세요 (nano $SECRETS 후 이 스크립트 다시 실행)"
-  fi
 
   say "3/4 첫 로그인"
   for acct in growth medical; do
@@ -117,6 +103,13 @@ PY
 MSG
     fi
   done
+
+  if [ -n "$(value_of MAIL_TO)" ]; then
+    echo "— 결과 알림 시험 (로그인된 구글 계정의 Gmail 로 보냅니다)"
+    as_user "set -a; . '$SECRETS'; set +a; export LG_HOME='$LG_HOME' PYTHONPATH='$REPO/notion-wp-publish/src'; \
+        cd '$REPO/notion-wp-publish' && xvfb-run -a --server-args='-screen 0 1366x900x24' \
+        '$LG_HOME/venv/bin/python' -m notionwp.notify --test" || echo "  ⚠ 시험 알림 실패 — 위 메시지를 확인하세요"
+  fi
 
   say "4/4 매일 09:00 · 20:00 · 22:00 자동 실행 등록"
   cat > /etc/systemd/system/$UNIT.service <<UNITEOF

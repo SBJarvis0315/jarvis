@@ -63,6 +63,10 @@ class InspectError(RuntimeError):
     pass
 
 
+class MailError(RuntimeError):
+    pass
+
+
 def totp(secret: str, at: float | None = None) -> str:
     """구글 OTP 앱과 같은 6자리 코드 (RFC 6238, 30초)."""
     key = base64.b32decode(secret.replace(" ", "").upper() + "=" * (-len(secret.replace(" ", "")) % 8))
@@ -387,6 +391,43 @@ class Console:
             except Exception:  # noqa: BLE001
                 continue
         return shot
+
+
+    # ── 알림 메일 ──
+    def send_mail(self, to: str, subject: str, body: str, *, timeout: int = 60) -> None:
+        """이 계정의 Gmail 로 메일을 보냅니다. 서치콘솔 때문에 이미 로그인해 둔 계정을 그대로 쓰므로
+        앱 비밀번호 같은 추가 설정이 필요 없습니다. 실패하면 MailError."""
+        page = self.page
+        query = "&".join(f"{k}={quote(v, safe='')}" for k, v in (("to", to), ("su", subject), ("body", body[:3500])))
+        page.goto(f"https://mail.google.com/mail/?view=cm&fs=1&tf=1&hl=ko&{query}", wait_until="domcontentloaded")
+        if "accounts.google.com" in page.url or "workspace.google.com" in page.url:
+            raise MailError(f"{self.email} Gmail 에 로그인돼 있지 않습니다")
+        send = page.get_by_role("button", name=re.compile(r"^(보내기|Send)\b"))
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                if send.first.is_visible():
+                    break
+            except Exception:  # noqa: BLE001
+                pass
+            # 처음 여는 Gmail 의 안내 창은 닫습니다.
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(2000)
+        else:
+            raise MailError(f"Gmail 쓰기 화면을 열지 못했습니다 (스크린샷 {self.shot('mail-compose')})")
+        send.first.click()
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            page.wait_for_timeout(1500)
+            text = self.body()
+            if has_any(text, ("메일을 보냈습니다", "보낸 메일", "Message sent")):
+                return
+            try:
+                if not send.first.is_visible():  # 쓰기 화면이 닫혔으면 보낸 것
+                    return
+            except Exception:  # noqa: BLE001
+                return
+        raise MailError(f"Gmail 보내기 확인 실패 (스크린샷 {self.shot('mail-send')})")
 
 
 # ── 명령줄: 서버에서 처음 로그인하거나 상태를 볼 때 ─────────────────────────

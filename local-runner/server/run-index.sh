@@ -58,7 +58,8 @@ main() {
 
   # 파이썬이 결과 메일을 못 보낸 채 끝났으면(시작 전 오류 등) 기록 끝부분이라도 보냅니다.
   if [ "$status" -ne 0 ] && ! grep -q "결과 메일을" "$log"; then
-    tail -40 "$log" | python -m notionwp.mailer --send "[색인 요청] ❌ 서버 실행 오류 · $(date '+%m/%d %H:%M')" || true
+    tail -40 "$log" | xvfb-run -a --server-args="-screen 0 1366x900x24" \
+      python -m notionwp.notify --send "[색인 요청] ❌ 서버 실행 오류 · $(date '+%m/%d %H:%M')" || true
   fi
 
   find "$log_dir" -name '*.log' -mtime +30 -delete 2>/dev/null

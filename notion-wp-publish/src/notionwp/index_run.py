@@ -39,7 +39,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import index_targets as it
-from . import mailer
+from . import notify
 from .config import RunLogConfig
 from .gsc import ACCOUNTS, Console, Inspection, LoginError, lg_home
 from .notion_api import NotionError
@@ -653,7 +653,8 @@ def main(argv: list[str] | None = None) -> int:
 
     def mail(subject: str, body: str) -> None:
         if not args.no_mail:
-            mailer.send(subject, body)
+            # 로그인이 막힌 계정의 Gmail 은 건너뜁니다 (그 계정으로는 어차피 못 보냄).
+            notify.send(subject, body, skip=tuple(runner.auth_failed), notion=notion)
 
     runner = Runner(notion, request=not args.check, write=not args.check, max_rows=args.max_rows)
     try:

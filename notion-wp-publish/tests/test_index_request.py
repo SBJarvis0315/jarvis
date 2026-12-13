@@ -449,3 +449,59 @@ def test_mailer_sends_over_starttls_and_skips_without_address():
                     "to": "a@example.com, b@example.com", "subject": "제목"}
     assert not mailer.send("제목", "본문", env={}, smtp_cls=FakeSMTP)
     assert not mailer.send("제목", "본문", env={"MAIL_TO": "a@example.com"}, smtp_cls=FakeSMTP)
+
+
+# ── 알림 (받을 주소만으로) ───────────────────────────────────────────────────
+
+
+class MailConsole:
+    sent: list = []
+
+    def __init__(self, key, logged_in=True):
+        self.key, self.ok = key, logged_in
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return None
+
+    def ensure_login(self, approve_wait=60):
+        if not self.ok:
+            raise LoginError("풀림")
+
+    def send_mail(self, to, subject, body):
+        MailConsole.sent.append((self.key, to, subject))
+
+
+def test_notify_uses_logged_in_gmail_and_skips_blocked_account():
+    from notionwp import notify
+
+    MailConsole.sent = []
+    env = {"MAIL_TO": "me@example.com"}
+    how = notify.send("제목", "본문", skip=("growth",), env=env, factory=lambda k: MailConsole(k))
+    assert how == "gmail:medical"
+    assert MailConsole.sent == [("medical", "me@example.com", "제목")]
+    assert notify.send("제목", "본문", env={}, factory=lambda k: MailConsole(k)) == ""
+
+
+def test_notify_falls_back_to_notion_mention_when_both_logins_fail():
+    from notionwp import notify
+
+    class N:
+        pages = []
+
+        def _request(self, method, path, **kw):
+            if path == "/users":
+                return {"results": [{"id": "u1", "person": {"email": "Me@Example.com"}}, {"id": "bot", "bot": {}}]}
+            if path == "/pages":
+                self.pages.append(kw["json"])
+                return {}
+            raise AssertionError(path)
+
+    n = N()
+    how = notify.send("🔑 로그인 필요", "본문", env={"MAIL_TO": "me@example.com"}, notion=n,
+                      factory=lambda k: MailConsole(k, logged_in=False))
+    assert how == "notion"
+    rich = n.pages[0]["children"][0]["paragraph"]["rich_text"]
+    assert rich[0]["mention"]["user"]["id"] == "u1"
