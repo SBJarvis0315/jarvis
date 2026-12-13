@@ -31,6 +31,7 @@ class FakeNotion:
     def __init__(self, rows, *, comments_ok=True, projects=None, blocks=None):
         self.rows = {r["id"]: r for r in rows}
         self.comments: list[dict] = []
+        self.old_comments: list[dict] = []  # aside 시절 댓글
         self.updates: list[tuple[str, str]] = []
         self.comments_ok = comments_ok
         self.uploads = 0
@@ -52,6 +53,13 @@ class FakeNotion:
                 raise NotionError("노션 요청 실패 POST /comments: 403 restricted_resource")
             self.comments.append(kw["json"])
             return {}
+        if method == "GET" and path == "/comments":
+            pid = kw["params"]["block_id"]
+            found = [
+                {"rich_text": [{"plain_text": c["rich_text"][0]["text"]["content"]}]}
+                for c in self.comments + self.old_comments if c["parent"]["page_id"] == pid
+            ]
+            return {"results": found, "has_more": False}
         raise AssertionError(f"예상 못한 요청 {method} {path}")
 
     def query_database(self, db_id):
@@ -67,6 +75,12 @@ class FakeNotion:
     def upload_file(self, data, name, ctype):
         self.uploads += 1
         return "up1"
+
+    def text(self, i=0):
+        return self.comments[i]["rich_text"][0]["text"]["content"]
+
+    def add_old_comment(self, pid, text):
+        self.old_comments.append({"parent": {"page_id": pid}, "rich_text": [{"text": {"content": text}}]})
 
     def status(self, pid):
         return self.rows[pid]["properties"]["색인 요청"]["select"]["name"]
@@ -202,7 +216,9 @@ def test_not_indexed_url_is_requested_and_recorded(tmp_path):
     assert consoles["growth"].requested == 1
     assert "medical" not in consoles  # 필요 없는 계정은 열지 않습니다
     assert notion.status("a") == "완료"
-    assert "색인 생성 요청 완료" in notion.comments[0]["rich_text"][0]["text"]["content"]
+    assert notion.text().startswith("[서버 자동 색인 요청] 완료 / 처리시각: ")
+    assert "계정: growth@lead-gen.team / 속성: sc-domain:clearseouleye.com / URL: https://clearseouleye.com/blog/1" in notion.text()
+    assert notion.text().endswith("\n색인 생성 요청 완료")
 
 
 def test_already_indexed_is_not_requested(tmp_path):
@@ -212,7 +228,7 @@ def test_already_indexed_is_not_requested(tmp_path):
     out = runner.run()
     assert out[0].result == ir.DONE_ALREADY
     assert consoles["growth"].requested == 0
-    assert notion.comments[0]["rich_text"][0]["text"]["content"] == "이미 색인된 상태 확인, 재요청 생략"
+    assert notion.text().endswith("\n이미 색인된 상태 확인, 재요청 생략")
 
 
 def test_requests_are_spaced_120_seconds(tmp_path):
@@ -283,7 +299,8 @@ def test_property_missing_in_both_accounts_marks_error(tmp_path):
     out = runner.run()
     assert out[0].result == ir.MISSING
     assert notion.status("a") == "오류"
-    assert notion.comments[0]["rich_text"][0]["text"]["content"].startswith("속성 없음: nowhere.kr이 growth@lead-gen.team 및 medical@lead-gen.team")
+    assert notion.text().startswith("[서버 자동 색인 요청] 오류 / ")
+    assert "\n속성 없음: nowhere.kr이 growth@lead-gen.team 및 medical@lead-gen.team" in notion.text()
 
 
 def test_login_failure_is_not_property_missing(tmp_path):
@@ -447,3 +464,74 @@ def test_write_runlog_goes_to_index_log_db_with_mention(monkeypatch):
     n2 = N()
     ir.write_runlog(n2, Summary("성공", 2, "상세"), 1.0)
     assert len(n2.pages) == 1 and n2.pages[0]["children"][0]["type"] == "paragraph"  # 평소엔 멘션 없음
+
+
+# ── '대기'로 되돌린 행 ────────────────────────────────────────────────────────
+
+
+def test_reverted_row_is_requested_even_if_indexed(tmp_path):
+    notion = FakeNotion([_row("a", "https://clearseouleye.com/blog/1/")])
+    notion.add_old_comment("a", "[Aside 자동 색인 요청] 완료 / 처리시각: 2026-12-11+09:00 / 계정: growth@lead-gen.team / URL: https://clearseouleye.com/blog/1")
+    script = {"props": {("growth", "sc-domain:clearseouleye.com"): "indexed"}}
+    runner, consoles, _ = make_runner(tmp_path, notion, script)
+    out = runner.run()
+    assert out[0].result == ir.DONE_REQUESTED
+    assert consoles["growth"].requested == 1
+    assert "재요청 완료" in notion.text()
+    assert notion.status("a") == "완료"
+
+
+def test_indexed_row_without_history_is_not_requested(tmp_path):
+    notion = FakeNotion([_row("a", "https://clearseouleye.com/blog/1")])
+    notion.add_old_comment("a", "[Aside 자동 색인 요청] 완료 / URL: https://clearseouleye.com/blog/OTHER")  # 다른 URL
+    notion.add_old_comment("a", "원고 확인 부탁드립니다")
+    script = {"props": {("growth", "sc-domain:clearseouleye.com"): "indexed"}}
+    runner, consoles, _ = make_runner(tmp_path, notion, script)
+    assert runner.run()[0].result == ir.DONE_ALREADY
+    assert consoles["growth"].requested == 0
+
+
+def test_server_own_completion_then_revert_requests_again(tmp_path):
+    notion = FakeNotion([_row("a", "https://clearseouleye.com/1")])
+    script = {"props": {("growth", "sc-domain:clearseouleye.com"): "not_indexed"}}
+    runner, _, _ = make_runner(tmp_path, notion, script)
+    runner.run()
+    assert notion.status("a") == "완료"
+    # 사람이 글을 고치고 '대기'로 되돌림 → 다음 회차 (구글엔 이미 등록됨)
+    notion.rows["a"]["properties"]["색인 요청"]["select"] = {"name": "대기"}
+    script["props"][("growth", "sc-domain:clearseouleye.com")] = "indexed"
+    runner2, consoles2, _ = make_runner(tmp_path, notion, script)
+    out = runner2.run()
+    assert out[0].result == ir.DONE_REQUESTED and consoles2["growth"].requested == 1
+
+
+def test_request_whose_notion_record_failed_is_not_requested_twice(tmp_path):
+    notion = FakeNotion([_row("a", "https://clearseouleye.com/1")])
+    runner, consoles, clock = make_runner(tmp_path, notion, {})
+    # 요청은 했고 댓글도 달렸는데, 상태를 못 바꾸고 끊겼던 경우
+    runner.state.remember("a", "https://clearseouleye.com/1", "requested", "growth", clock.now() - 60)
+    notion.add_old_comment("a", "[서버 자동 색인 요청] 완료 / URL: https://clearseouleye.com/1\n색인 생성 요청 완료")
+    out = runner.run()
+    assert out[0].result == ir.DONE_ALREADY and consoles == {}
+    assert notion.status("a") == "완료"
+
+
+def test_aside_comment_formats():
+    done = [
+        "[Aside 자동 색인 요청] 완료 / 처리시각: 2026-12-11+09:00 / URL: x",
+        "[Aside 자동 색인 요청] 성공 / 처리시각: … / URL: x",
+        "[Aside 자동 색인 확인] 결과: 색인 생성 요청됨 / URL: x",
+        "[Aside 자동 색인 확인] 색인 생성 요청 접수 확인 (실제 색인 완료 아님) / URL: x",
+        "[Aside 자동 색인 확인] 이미 색인된 상태 확인, 재요청 생략 / URL: x",
+        "[Aside 자동 색인 확인] URL: x / 결과: GSC에서 기존 색인 생성 요청됨 상태 확인, 중복 재요청 생략",
+        "[Aside 자동 색인 요청] 완료(이미 색인) / URL: x",
+        "[서버 자동 색인 요청] 완료 / 처리시각: … / URL: x\n색인 생성 요청 완료",
+    ]
+    not_done = [
+        "[Aside 자동 색인 요청] 오류 / 처리 시각: … / URL: x / 결과: 속성 없음: shesmedi.co",
+        "[서버 자동 색인 요청] 개수 제한 / URL: x\n할당량 초과 — 3번 시도 후 다음 회차에 다시 요청",
+        "[서버 자동 색인 요청] 오류 / URL: x\n속성 없음: …",
+        "원고 확인 부탁드립니다 URL: x",
+    ]
+    assert all(ir.is_done_comment(t) for t in done)
+    assert not any(ir.is_done_comment(t) for t in not_done)

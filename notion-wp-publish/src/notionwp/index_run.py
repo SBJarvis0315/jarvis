@@ -183,6 +183,12 @@ class State:
         self.data["evidence"] = {k: v for k, v in self.data["evidence"].items() if v.get("at", 0) >= cutoff}
         self.save()
 
+    def mark_recorded(self, page_id: str, url: str) -> None:
+        ev = self.data["evidence"].get(self.key(page_id, url))
+        if ev is not None and not ev.get("recorded"):
+            ev["recorded"] = True
+            self.save()
+
     def flaky(self, page_id: str, url: str) -> int:
         key = self.key(page_id, url)
         self.data["flaky"][key] = self.data["flaky"].get(key, 0) + 1
@@ -221,12 +227,55 @@ class Outcome:
 # ── 노션 쓰기 ──────────────────────────────────────────────────────────────
 
 
+#: aside·서버가 남긴 색인 댓글 머리말. aside 는 문구를 여러 번 바꿔 왔으므로 머리말로 알아봅니다.
+ROUTINE_COMMENT = re.compile(r"\[(?:Aside|서버) 자동 색인 (?:요청|확인)\]")
+NOT_DONE_COMMENT = re.compile(r"\]\s*(?:오류|개수 제한)|속성 없음|할당량")
+
+
+def is_done_comment(text: str) -> bool:
+    """루틴이 이 행을 '완료' 처리하며 남긴 댓글인가 (요청함·이미 색인 등). 오류·개수 제한 댓글은 아님."""
+    return bool(ROUTINE_COMMENT.search(text)) and not NOT_DONE_COMMENT.search(text)
+
+
+COMMENT_HEAD = "[서버 자동 색인 요청]"
+
+
 class Recorder:
     """댓글(+스크린샷) → 상태 → 다시 읽어 확인."""
 
-    def __init__(self, notion, *, write: bool = True):
+    def __init__(self, notion, *, write: bool = True, now: Callable[[], float] = time.time):
         self.notion = notion
         self.write = write
+        self.now = now
+
+    def done_before(self, page_id: str, url: str) -> bool:
+        """이 URL 을 루틴(aside·서버)이 이미 '완료' 처리한 댓글이 있는가."""
+        target = url.rstrip("/")
+        cursor = None
+        while True:
+            params = {"block_id": page_id, "page_size": 100, **({"start_cursor": cursor} if cursor else {})}
+            try:
+                data = self.notion._request("GET", "/comments", params=params)
+            except NotionError as exc:
+                log.warning("댓글을 읽지 못해 되돌림 여부를 모릅니다: %s", str(exc)[:150])
+                return False
+            for c in data.get("results", []):
+                text = "".join(x.get("plain_text") or (x.get("text") or {}).get("content", "") for x in c.get("rich_text", []))
+                if is_done_comment(text) and target in text:
+                    return True
+            if not data.get("has_more"):
+                return False
+            cursor = data.get("next_cursor")
+
+    def head(self, row: it.Row, value: str, account: str = "", resource: str = "") -> str:
+        when = datetime.fromtimestamp(self.now(), KST).replace(microsecond=0).isoformat()
+        parts = [f"{COMMENT_HEAD} {value}", f"처리시각: {when}"]
+        if account:
+            parts.append(f"계정: {ACCOUNTS.get(account, account)}")
+        if resource:
+            parts.append(f"속성: {resource}")
+        parts.append(f"URL: {row.url}")
+        return " / ".join(parts)
 
     def comment(self, page_id: str, text: str, shot: str = "") -> str:
         """남긴 댓글 방식을 돌려줍니다 (경고문 또는 빈 문자열)."""
@@ -254,8 +303,10 @@ class Recorder:
                 return "노션 연결에 '댓글 삽입' 권한이 없어 댓글을 못 남김"
             return f"댓글 실패: {str(exc)[:120]}"
 
-    def record(self, row: it.Row, kind: str, value: str, text: str, shot: str = "") -> list[str]:
+    def record(self, row: it.Row, kind: str, value: str, text: str, shot: str = "", *,
+               account: str = "", resource: str = "") -> list[str]:
         """행에 결과를 남깁니다. 경고 목록을 돌려줍니다."""
+        text = f"{self.head(row, value, account, resource)}\n{text}"
         if not self.write:
             log.info("(쓰기 생략) %s → %s · %s", row.url, value, text)
             return []
@@ -297,7 +348,7 @@ class Runner:
         self.factory = console_factory
         self.state = state or State(lg_home() / "state" / "index-request.json")
         self.request = request
-        self.recorder = Recorder(notion, write=write)
+        self.recorder = Recorder(notion, write=write, now=now)
         self.sleep = sleep
         self.now = now
         self.max_rows = max_rows
@@ -373,12 +424,18 @@ class Runner:
             return Outcome(row, SKIPPED, "처리 전에 행이 바뀜")
         row.index_value = current
 
+        # 이미 '완료' 처리했던 행이 다시 '대기' 면, 글을 고쳐 재색인을 받으려고 사람이 되돌린 것입니다.
+        # 이때는 구글에 이미 등록돼 있어도 다시 요청합니다.
+        reverted = current == it.WAITING and self.recorder.done_before(row.page_id, row.url)
+
         ev = self.state.requested_recently(row.page_id, row.url, self.now())
-        if ev:
+        # 요청은 했는데 노션 기록이 끝나지 않았던 행(recorded 없음)은 되돌림이 아니라 기록 마무리만 합니다.
+        if ev and (not reverted or not ev.get("recorded")):
             day = datetime.fromtimestamp(ev["at"], KST).strftime("%Y-%m-%d")
             warns = self.recorder.record(
-                row, kind, it.DONE, f"{day}에 이미 색인 생성을 요청한 기록이 있어 재요청 생략 ({ACCOUNTS[ev['account']]})"
+                row, kind, it.DONE, f"{day}에 이미 색인 생성을 요청한 기록이 있어 재요청 생략", account=ev["account"]
             )
+            self.state.mark_recorded(row.page_id, row.url)
             return Outcome(row, DONE_ALREADY, "요청 기록 있음", warns)
 
         found = self.state.lookup(row.url)
@@ -416,18 +473,20 @@ class Runner:
         self.state.clear_flaky(row.page_id, row.url)
 
         email = ACCOUNTS[key]
-        if inspection.state == "indexed":
-            warns = self.recorder.record(row, kind, it.DONE, "이미 색인된 상태 확인, 재요청 생략", inspection.screenshot)
+        if inspection.state == "indexed" and not reverted:
+            warns = self.recorder.record(row, kind, it.DONE, "이미 색인된 상태 확인, 재요청 생략", inspection.screenshot,
+                                         account=key, resource=resource)
             return Outcome(row, DONE_ALREADY, email, warns)
 
         if not self.request:
-            return Outcome(row, DEFERRED, f"요청하지 않음(--check) · {email} · {resource}")
+            what = "재요청 예정(대기로 되돌린 행)" if reverted else "요청하지 않음"
+            return Outcome(row, DEFERRED, f"{what}(--check) · {email} · {resource}")
         try:
-            return self.request_indexing(row, kind, key, resource)
+            return self.request_indexing(row, kind, key, resource, reverted=reverted)
         except LoginError:
             return Outcome(row, AUTH, f"{email} 요청 중 로그인이 풀림")
 
-    def request_indexing(self, row: it.Row, kind: str, key: str, resource: str) -> Outcome:
+    def request_indexing(self, row: it.Row, kind: str, key: str, resource: str, *, reverted: bool = False) -> Outcome:
         c = self.console(key)
         email = ACCOUNTS[key]
         waits = (0,) + QUOTA_WAITS
@@ -443,8 +502,9 @@ class Runner:
                 self.sleep(gap)
             if attempt or transient_used:
                 inspection = self.inspect(key, resource, row.url)  # 결과 창이 닫혔으니 다시 엽니다
-                if inspection.state == "indexed":
-                    warns = self.recorder.record(row, kind, it.DONE, "이미 색인된 상태 확인, 재요청 생략", inspection.screenshot)
+                if inspection.state == "indexed" and not reverted:
+                    warns = self.recorder.record(row, kind, it.DONE, "이미 색인된 상태 확인, 재요청 생략",
+                                                 inspection.screenshot, account=key, resource=resource)
                     return Outcome(row, DONE_ALREADY, email, warns)
             last = c.request_indexing()
             self.state.data["last_request_at"] = self.now()
@@ -453,10 +513,12 @@ class Runner:
             if last.state == "requested":
                 self.quota_streak[key] = 0
                 self.state.remember(row.page_id, row.url, "requested", key, self.now())
-                warns = self.recorder.record(
-                    row, kind, it.DONE, f"색인 생성 요청 완료 ({email} · {resource})", last.screenshot
-                )
-                return Outcome(row, DONE_REQUESTED, email, warns)
+                text = ("색인 생성 재요청 완료 — '대기'로 되돌린 행이라 이미 등록된 URL도 다시 요청했습니다"
+                        if reverted else "색인 생성 요청 완료")
+                warns = self.recorder.record(row, kind, it.DONE, text, last.screenshot, account=key, resource=resource)
+                if not any("사람이 행을 바꿔서" in w for w in warns):
+                    self.state.mark_recorded(row.page_id, row.url)
+                return Outcome(row, DONE_REQUESTED, email + (" · 재요청" if reverted else ""), warns)
             if last.state in ("transient", "error") and not transient_used:
                 transient_used = True  # '문제가 발생했습니다' 는 한 번 더
                 continue
@@ -475,7 +537,7 @@ class Runner:
     def limited(self, row: it.Row, kind: str, key: str, shot: str, why: str) -> Outcome:
         if row.index_value == it.LIMITED:
             return Outcome(row, LIMITED, why)  # 이미 '개수 제한' — 댓글을 또 달지 않습니다
-        warns = self.recorder.record(row, kind, it.LIMITED, f"{why} ({ACCOUNTS[key]})", shot)
+        warns = self.recorder.record(row, kind, it.LIMITED, why, shot, account=key)
         return Outcome(row, LIMITED, why, warns)
 
     def flaky(self, row: it.Row, kind: str, result: Any) -> Outcome:
