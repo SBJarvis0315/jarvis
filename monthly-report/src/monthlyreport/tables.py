@@ -1,0 +1,113 @@
+"""작업 파일(v8 호환)의 표 규격과 읽기·쓰기.
+
+작업 파일의 data 값은 전부 문자열이고, 표는 머리글 없는 TSV 입니다.
+실제 탭이 열, 실제 줄바꿈이 행을 나눕니다. 글 제목의 세로줄(|)은 구분자가 아닙니다.
+
+v8 생성기는 입력 전체에 trim 을 걸어 마지막 행의 끝 빈 열이 사라졌습니다.
+여기서는 행 단위로만 다루고, 모자란 끝 열은 빈 칸으로 채웁니다. 빈 칸과 숫자 0 은 다릅니다.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import date
+
+#: 표 필드 → (최소 열, 최대 열)
+COLUMNS: dict[str, tuple[int, int]] = {
+    "metrics": (3, 4),
+    "prompts": (4, 4),
+    "channels": (3, 3),
+    "categories": (3, 3),
+    "competitors": (3, 3),
+    "search": (4, 4),
+    "ga": (4, 4),
+    "gaChannels": (5, 5),
+    "plans": (3, 3),
+    "soha": (5, 6),
+    "web": (5, 6),
+    "published": (3, 5),
+    "upcoming": (2, 2),
+}
+
+#: 끝 열이 비어도 되는 표 → 꼭 있어야 하는 앞쪽 열 수
+REQUIRED: dict[str, int] = {"search": 3, "ga": 3, "gaChannels": 3, "prompts": 2, "plans": 1}
+
+PROSE_FIELDS = ("achievement", "improvement", "next")
+NOTE_FIELDS = ("searchNote", "gaNote")
+#: 고객용 HTML 에 절대 넣지 않는 내부 필드
+INTERNAL_FIELDS = ("searchSource", "gaSource", "sohaSource", "industry")
+
+SOHA_FIELDS = ("metrics", "prompts", "channels", "categories", "competitors", "soha")
+METRIC_NAMES = ("질문 커버리지율", "브랜드 점유율", "브랜드 언급률", "우리 사이트 인용률", "브랜드 순위")
+CITATION_KPI = "우리 사이트 인용률"
+CONTENT_TYPES = ("롱폼", "숏폼")
+
+EMPTY = ("", "—")
+
+
+def clean_cell(value: object) -> str:
+    """셀 안의 탭·개행만 공백으로 바꿉니다. 세로줄과 문장부호는 그대로 둡니다."""
+    return re.sub(r"[\r\n\t]+", " ", "" if value is None else str(value)).strip()
+
+
+def parse(field: str, text: str) -> list[list[str]]:
+    """표 문자열 → 행 목록. 열 수 검사는 validate 가 합니다."""
+    rows = []
+    for line in re.split(r"\r?\n", text or ""):
+        if not line.strip():
+            continue
+        cells = [cell.strip() for cell in line.split("\t")]
+        _, maximum = COLUMNS.get(field, (1, len(cells)))
+        if REQUIRED.get(field, maximum) <= len(cells) < maximum and field in REQUIRED:
+            cells += [""] * (maximum - len(cells))
+        rows.append(cells)
+    return rows
+
+
+def serialize(rows: list[list[object]], *, trim_tail: bool = False) -> str:
+    lines = []
+    for row in rows:
+        cells = [clean_cell(cell) for cell in row]
+        if trim_tail:
+            while len(cells) > 3 and not cells[-1]:
+                cells.pop()
+        lines.append("\t".join(cells))
+    return "\n".join(lines)
+
+
+def number(text: str | None) -> float | None:
+    """빈 칸은 None(미측정), '0' 은 0.0 입니다."""
+    if text is None or text.strip() in EMPTY:
+        return None
+    value = float(text.replace(",", "").replace("%", "").replace("위", "").strip())
+    if value != value or value in (float("inf"), float("-inf")):
+        raise ValueError("유한한 숫자가 필요합니다.")
+    return value
+
+
+def split_period(period: str) -> tuple[int, int]:
+    if not re.fullmatch(r"\d{4}-(?:0[1-9]|1[0-2])", period or ""):
+        raise ValueError("집계 월은 YYYY-MM 형식이어야 합니다.")
+    year, month = period.split("-")
+    return int(year), int(month)
+
+
+def shift(period: str, months: int) -> str:
+    year, month = split_period(period)
+    index = year * 12 + (month - 1) + months
+    return f"{index // 12:04d}-{index % 12 + 1:02d}"
+
+
+def month_range(period: str) -> tuple[date, date]:
+    year, month = split_period(period)
+    following = shift(period, 1)
+    next_year, next_month = split_period(following)
+    last = date(next_year, next_month, 1).toordinal() - 1
+    return date(year, month, 1), date.fromordinal(last)
+
+
+def output_name(client: str, period: str) -> str:
+    """`YY.MM 고객사명 리포트` — 파일명과 문서 제목에 씁니다."""
+    year, month = split_period(period)
+    safe = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", client).strip()
+    return f"{year % 100:02d}.{month:02d} {safe} 리포트"

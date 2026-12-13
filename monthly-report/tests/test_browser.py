@@ -1,0 +1,42 @@
+"""T09·T11 — 실제 브라우저(네트워크 차단)로 고객용 HTML 과 편집본을 엽니다."""
+
+import copy
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from monthlyreport import render, tables
+
+NODE = shutil.which("node")
+
+
+def _has_playwright() -> bool:
+    if not NODE:
+        return False
+    return subprocess.run([NODE, "-e", "require('playwright')"], capture_output=True).returncode == 0
+
+
+@pytest.mark.skipif(not _has_playwright(), reason="node 와 playwright 가 필요합니다")
+def test_reports_in_a_real_browser(full_work, tmp_path):
+    (tmp_path / "full.html").write_text(render.client_html(full_work), encoding="utf-8")
+    (tmp_path / "studio.html").write_text(render.studio_html(full_work), encoding="utf-8")
+
+    one = copy.deepcopy(full_work)
+    one["data"]["soha"] = one["data"]["soha"].split("\n")[0]
+    one["data"]["web"] = ""
+    (tmp_path / "one.html").write_text(render.client_html(one), encoding="utf-8")
+
+    bare = {"version": 1, "assets": {}, "data": {
+        "client": "법무법인 대세", "period": "2026-12",
+        "achievement": "12월에 칼럼 2건을 발행했습니다.", "improvement": "검색 유입은 아직 측정하지 않습니다.",
+        "next": "1월 발행 일정을 확정하겠습니다.", "plans": "발행 일정 확정\t1월 글의 주제를 정합니다.\t발행 건수",
+        "published": tables.serialize([["롱폼", "상속 포기 절차", "https://example.kr/a/"],
+                                       ["숏폼", "유류분이란?", "https://example.kr/b/"]]),
+    }}
+    (tmp_path / "bare.html").write_text(render.client_html(bare), encoding="utf-8")
+
+    run = subprocess.run([NODE, str(Path(__file__).with_name("browser_check.js")), str(tmp_path)],
+                         capture_output=True, text=True, timeout=180)
+    assert run.returncode == 0, run.stdout + run.stderr

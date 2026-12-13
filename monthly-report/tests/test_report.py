@@ -1,0 +1,298 @@
+"""인수 테스트(T01~T12) 가운데 브라우저 없이 확인할 수 있는 것."""
+
+import copy
+import json
+
+import pytest
+
+from conftest import OWN, analysis
+from monthlyreport import googlemath, model, render, sohamath, tables, validate, workspace
+from monthlyreport.notion_source import work_month
+
+
+# ── 11월 보관본: 누락을 잡아내는 실패 사례로 유지 ──────────────────────────
+def test_archived_november_file_fails_on_missing_citation_rate(archived):
+    result = validate.validate(archived)
+    assert result.status == "FAIL"
+    assert any("우리 사이트 인용률" in item for item in result.fails)
+
+
+def test_archived_file_with_reason_becomes_partial_draft(archived):
+    archived["warnings"] = ["우리 사이트 인용률: 11월 30일 분석, 전체 프롬프트 조회. 답변별 출처가 잘려 판정 불가."]
+    result = validate.validate(archived)
+    assert result.status == "REVIEW" and not result.fails
+
+
+def test_bare_prefix_is_not_a_reason(archived):
+    archived["warnings"] = ["우리 사이트 인용률:  "]
+    assert validate.validate(archived).status == "FAIL"
+
+
+def test_t06_counts_survive_round_trip(archived):
+    archived["warnings"] = ["우리 사이트 인용률: 사유"]
+    back = render.extract_work(render.studio_html(archived))
+    assert back["data"] == archived["data"] and back["warnings"] == archived["warnings"]
+    bindings = model.build(back["data"])
+    published = bindings["publishedPosts"]
+    assert (len(published["long"]), len(published["short"])) == (6, 20)
+    assert (len(bindings["upcomingPosts"]["long"]), len(bindings["upcomingPosts"]["short"])) == (6, 20)
+    assert len(model.used_images(bindings)) == 19
+    assert "시험관 시술 과정 | 인공수정과의 차이와 내 상황에 맞는 선택 기준" in [row[0] for row in published["long"]]
+
+
+def test_failed_file_is_never_exported(archived):
+    with pytest.raises(ValueError, match="FAIL"):
+        render.client_html(archived)
+
+
+# ── T03 분석일 ──────────────────────────────────────────────────────────────
+def test_t03_latest_analysis_returned_for_past_month_is_rejected():
+    with pytest.raises(sohamath.SohaError, match="2026-12-07"):
+        sohamath.compute(None, analysis("2026-12-07", cited=99), period="2026-11", domain="shesmedi.co.kr")
+
+
+def test_t03_wrong_previous_analysis_is_dropped_but_current_kept():
+    result = sohamath.compute(analysis("2026-11-01", cited=81), analysis("2026-11-30", cited=94),
+                              period="2026-11", domain="shesmedi.co.kr")
+    row = next(r for r in tables.parse("metrics", result.data["metrics"]) if r[0] == "우리 사이트 인용률")
+    assert row[1] == "" and row[2] == "18.36"
+    assert any("전월" in item for item in result.warnings)
+
+
+def test_t03_validator_catches_out_of_month_basis(full_work):
+    full_work["data"]["sohaSource"] = "2026-11-01\t2026-12-07\tsite-1\tshesmedi.co.kr"
+    fails = validate.validate(full_work).fails
+    assert any("2026-11-01" in item for item in fails) and any("2026-12-07" in item for item in fails)
+
+
+def test_filter_left_on_is_rejected():
+    current = analysis("2026-11-30", cited=94)
+    current["filters"] = "추천"
+    with pytest.raises(sohamath.SohaError, match="필터"):
+        sohamath.compute(None, current, period="2026-11", domain="shesmedi.co.kr")
+
+
+# ── T04 인용률 ──────────────────────────────────────────────────────────────
+def test_t04_citation_rate_matches_reviewed_case(full_work):
+    assert sohamath.rate(60, 510) == 11.76 and sohamath.rate(94, 512) == 18.36
+    assert sohamath.delta_pp((60, 510), (94, 512)) == 6.59  # 원시 비율로 계산한 뒤 반올림
+    rows = tables.parse("metrics", full_work["data"]["metrics"])
+    row = [r for r in rows if r[0] == "우리 사이트 인용률"]
+    assert len(row) == 1 and row[0][1:3] == ["11.76", "18.36"]
+    assert row[0][3] == "512개 AI 답변 중 94개에서 인용"
+
+
+def test_t04_zero_citations_is_zero_and_zero_answers_is_unmeasured():
+    assert sohamath.rate(0, 512) == 0.0
+    assert sohamath.rate(0, 0) is None
+
+
+def test_t04_duplicate_answers_counted_once():
+    current = analysis("2026-11-30", cited=94)
+    current["prompts"][0]["answers"].append(dict(current["prompts"][0]["answers"][0]))
+    assert sohamath.citation_counts(current)[0] == (94, 512)
+
+
+def test_t04_truncated_sources_are_not_counted_as_zero():
+    current = analysis("2026-11-30", cited=94)
+    current["prompts"][5]["answers"][0]["own_citations"] = None
+    result = sohamath.compute(None, current, period="2026-11", domain="shesmedi.co.kr")
+    assert "우리 사이트 인용률" not in [r[0] for r in tables.parse("metrics", result.data["metrics"])]
+    assert any(item.startswith("우리 사이트 인용률:") for item in result.warnings)
+    work = {"version": 1, "data": {"client": "쉬즈메디병원", "period": "2026-11", **result.data},
+            "assets": {}, "warnings": result.warnings}
+    assert validate.validate(work).status == "REVIEW"
+
+
+def test_t04_summary_and_detail_disagreement_is_flagged():
+    current = analysis("2026-11-30", cited=94)
+    current["summary"] = {"answers": 512, "cited": 99}
+    counts, reason = sohamath.citation_counts(current)
+    assert counts is None and "다릅니다" in reason
+
+
+def test_two_citation_rows_fail(full_work):
+    full_work["data"]["metrics"] += "\n우리 사이트 인용률\t1\t2"
+    assert any("두 번" in item for item in validate.validate(full_work).fails)
+
+
+# ── T05 신규 질문 ───────────────────────────────────────────────────────────
+def test_t05_only_measured_zero_to_one_prompts_are_new():
+    previous, current = analysis("2026-10-26", cited=0, mentioned=0), analysis("2026-11-30", cited=0, mentioned=0)
+
+    def expose(item, prompt):
+        item["prompts"][prompt]["answers"][0]["own_citations"] = [OWN]
+
+    expose(current, 0)                      # 0 → 1 : 신규
+    expose(previous, 1), expose(current, 1)  # 이미 인용된 질문
+    expose(current, 2)
+    previous["prompts"][2]["answers"] = []   # 전월 미측정
+    expose(current, 3)
+    current["prompts"][3]["id"] = "renamed"  # ID 가 바뀜: 같은 질문인지 확인 불가
+    result = sohamath.compute(previous, current, period="2026-11", domain="shesmedi.co.kr")
+    data = {"client": "쉬즈메디병원", "period": "2026-11", **result.data}
+    new = [q for _, questions in model.build(data)["report"]["newQuestions"] for q in questions]
+    assert new == ["질문 0번 원문은 무엇인가요?"]
+    assert any("ID가 바뀌어" in item for item in result.warnings)
+
+
+# ── T02 다른 고객사 ─────────────────────────────────────────────────────────
+def test_t02_other_site_domain_holds_the_source():
+    current = analysis("2026-11-30", cited=94)
+    current["domain"] = "other-clinic.co.kr"
+    with pytest.raises(sohamath.SohaError, match="도메인"):
+        sohamath.compute(None, current, period="2026-11", domain="shesmedi.co.kr")
+
+
+def test_t02_sources_of_another_client_are_not_merged(tmp_path, monkeypatch):
+    monkeypatch.setattr(workspace, "WORK", tmp_path)
+    workspace.save_source("법무법인 대세", "2026-11", "prose", {"data": {"achievement": "대세 문안"}})
+    stray = workspace.folder("법무법인 대세", "2026-11") / "sources" / "notion.json"
+    stray.write_text(json.dumps({"client": "쉬즈메디병원", "period": "2026-11", "assets": {"x.png": "y"},
+                                 "data": {"published": "롱폼\t병원 글\thttps://a.kr/"}, "warnings": []}), encoding="utf-8")
+    work, _ = workspace.assemble("법무법인 대세", "2026-11")
+    assert "published" not in work["data"] and not work["assets"]
+    assert any("다른 고객사" in item for item in work["warnings"])
+
+
+# ── T07·T08 Google ──────────────────────────────────────────────────────────
+SPAN = {"previous": {"start": "2026-10-01", "end": "2026-10-31"}, "current": {"start": "2026-11-01", "end": "2026-11-30"}}
+
+
+def search(previous=None, **current):
+    values = {"clicks": 3144, "impressions": 171087, "ctr": 3144 / 171087, "position": 4.8, **current}
+    before = {"clicks": 2169, "impressions": 97162, "ctr": 2169 / 97162, "position": 4.8, **(previous or {})}
+    return {"property": "https://www.shesmedi.co.kr/blog/",
+            "previous": {**SPAN["previous"], **before}, "current": {**SPAN["current"], **values}}
+
+
+def test_search_table_matches_november_numbers():
+    fields, warnings = googlemath.search_table(search(), "2026-11")
+    assert tables.parse("search", fields["search"]) == [
+        ["검색 노출", "97,162", "171,087", "+76.1%"], ["검색 클릭", "2,169", "3,144", "+45.0%"],
+        ["클릭률", "2.23%", "1.84%", "−0.39%p"], ["평균 게재 순위", "4.8위", "4.8위", "변동 없음"]]
+    assert fields["searchNote"] == "검색 범위는 shesmedi.co.kr/blog/입니다." and not warnings
+
+
+def test_t08_partial_previous_period_drops_changes():
+    fields, warnings = googlemath.search_table(search(previous={"start": "2026-10-02"}), "2026-11")
+    assert all(row[3] == "—" for row in tables.parse("search", fields["search"]))
+    assert "10/2–10/31만 집계" in fields["searchNote"] and warnings
+
+
+def test_t08_rolling_30_days_is_not_a_month():
+    bad = search()
+    bad["current"]["start"] = "2026-11-02"
+    with pytest.raises(ValueError, match="전체가 아닙니다"):
+        googlemath.search_table(bad, "2026-11")
+
+
+def test_t08_previous_zero_has_no_relative_change_and_real_zero_is_kept(full_work):
+    rows = {row[0]: row for row in tables.parse("gaChannels", full_work["data"]["gaChannels"])}
+    assert rows["Unassigned"][1] == "0" and rows["Unassigned"][4] == "—"
+    events = next(row for row in tables.parse("ga", full_work["data"]["ga"]) if row[0] == "주요 이벤트")
+    assert events[1:] == ["0", "0", "—"]
+
+
+def test_measurement_id_is_not_a_property_id():
+    with pytest.raises(ValueError, match="속성 ID"):
+        googlemath.ga_tables({"property_id": "G-ABC123", "current": {**SPAN["current"], "metrics": {}}}, "2026-11")
+
+
+def test_t07_one_service_failing_keeps_the_other(tmp_path, monkeypatch):
+    monkeypatch.setattr(workspace, "profile", lambda client: {})
+    source = workspace.convert("google", {"search": search(), "ga": {"error": "권한 만료"}}, "쉬즈메디병원", "2026-11")
+    assert "search" in source["data"] and "ga" not in source["data"]
+    assert source["warnings"] == ["GA4: 권한 만료"]
+
+
+def test_google_scope_none_skips_everything(monkeypatch):
+    monkeypatch.setattr(workspace, "profile", lambda client: {"google": "none"})
+    assert workspace.convert("google", {"search": search()}, "x", "2026-11")["data"] == {}
+
+
+# ── T08 측정 공백 / 빈 리포트 ───────────────────────────────────────────────
+def test_empty_report_is_not_complete():
+    work = {"version": 1, "data": {"client": "쉬즈메디병원", "period": "2026-11", "upcoming": "롱폼\t글"}, "assets": {}}
+    assert any("빈 리포트" in item for item in validate.validate(work).fails)
+
+
+def test_trailing_empty_column_and_zero_are_kept():
+    assert tables.parse("search", "검색 클릭\t0\t3,144\t") == [["검색 클릭", "0", "3,144", ""]]
+    assert tables.number("0") == 0.0 and tables.number("") is None and tables.number("—") is None
+    assert tables.parse("published", "롱폼\t제목 | 부제\thttps://a.kr/\t\tcap.png")[0][3:] == ["", "cap.png"]
+
+
+def test_work_month_spellings():
+    assert work_month("2026.1") == work_month("2026.01") == "2026-01"
+
+
+# ── T11 고객용 HTML ─────────────────────────────────────────────────────────
+def test_t11_client_html_has_no_internal_information(full_work):
+    full_work["warnings"].append("GA4: growth@lead-gen.team 권한 만료")
+    full_work["data"]["gaSource"] = "123456789"
+    html = render.client_html(full_work)
+    assert not validate.leaks(html)
+    for secret in ("lead-gen.team", "권한 만료", "123456789", "site-1", "warnings", "contenteditable"):
+        assert secret not in html
+    assert "analyticsExample" not in html and "webEvidencePreview" not in html and "비컴성형외과" not in html
+
+
+def test_t11_unused_images_are_left_out(full_work):
+    full_work["assets"]["unused.png"] = full_work["assets"]["rank0.png"]
+    html = render.client_html(full_work)
+    assert "unused.png" not in html and "rank1.png" not in html and "rank0.png" in html
+
+
+def test_t11_leak_in_prose_blocks_export(full_work):
+    full_work["data"]["next"] = "자세한 내용은 https://app.notion.com/p/abc 를 참고하세요."
+    with pytest.raises(ValueError, match="내부 정보"):
+        render.client_html(full_work)
+
+
+def test_internal_words_and_unknown_numbers_need_review(full_work):
+    full_work["data"]["improvement"] = "플래너 기준 911클릭으로 감소했습니다."
+    reviews = validate.validate(full_work).reviews
+    assert any("플래너" in item for item in reviews) and any("911" in item for item in reviews)
+
+
+def test_full_work_passes(full_work):
+    result = validate.validate(full_work)
+    assert result.status == "PASS", result.fails + result.reviews
+
+
+# ── T12 달과 업종 ───────────────────────────────────────────────────────────
+@pytest.mark.parametrize("period,previous,following", [("2026-12", 11, 1), ("2027-01", 12, 2)])
+def test_t12_year_rollover(period, previous, following):
+    report = model.build({"client": "쉬즈메디병원", "period": period})["report"]
+    assert (report["previousMonth"], report["nextMonth"]) == (previous, following)
+    assert tables.shift("2026-12", 1) == "2027-01" and tables.shift("2027-01", -1) == "2026-12"
+    assert tables.output_name("쉬즈메디병원", "2026-11") == "26.11 쉬즈메디병원 리포트"
+
+
+def test_t12_law_firm_has_no_hospital_wording(full_work):
+    work = copy.deepcopy(full_work)
+    work["data"]["client"] = "법무법인 대세"
+    work["data"]["competitors"] = work["data"]["competitors"].replace("쉬즈메디병원", "법무법인 대세")
+    work["data"]["achievement"] = work["data"]["achievement"].replace("블로그", "칼럼")
+    terms = json.dumps(model.build(work["data"])["report"]["terms"], ensure_ascii=False)
+    for word in ("병원", "환자", "내원"):
+        assert word not in terms
+    assert "병원명" in json.dumps(model.build(full_work["data"])["report"]["terms"], ensure_ascii=False)
+
+
+# ── T10 편집과 복구 ─────────────────────────────────────────────────────────
+def test_t10_human_edits_survive_recollection(tmp_path, monkeypatch):
+    monkeypatch.setattr(workspace, "WORK", tmp_path)
+    monkeypatch.setattr(workspace, "profile", lambda client: {})
+    name, period = "쉬즈메디병원", "2026-11"
+    workspace.save_source(name, period, "prose", {"data": {"achievement": "AI 초안", "improvement": "초안 2"}})
+    work, _ = workspace.assemble(name, period)
+    work["data"]["achievement"] = "사람이 고친 문장"
+    workspace.adopt(work)
+    workspace.save_source(name, period, "prose", {"data": {"achievement": "새 AI 초안", "improvement": "새 초안 2"}})
+    workspace.save_source(name, period, "google", workspace.convert("google", {"search": search()}, name, period))
+    again, _ = workspace.assemble(name, period)
+    assert again["data"]["achievement"] == "사람이 고친 문장"   # 승인된 문구 보존
+    assert again["data"]["improvement"] == "새 초안 2"          # 손대지 않은 문구는 새 초안
+    assert "search" in again["data"]                            # 다시 조회한 소스 반영

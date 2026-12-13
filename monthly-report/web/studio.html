@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>월간 리포트 편집본</title>
+<style>
+:root{--ink:#171719;--muted:#565860;--line:#dedfe2;--paper:#f5f5f5;--blue:#365c8b;--red:#9b4c50}
+*{box-sizing:border-box}html,body{height:100%}body{margin:0;display:flex;flex-direction:column;background:var(--paper);color:var(--ink);font:14px/1.55 "Pretendard","Noto Sans KR","Apple SD Gothic Neo",system-ui,sans-serif}
+button{font:inherit;cursor:pointer;border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:8px;padding:7px 13px;font-weight:700}
+button.primary{background:var(--ink);color:#fff;border-color:var(--ink)}button:disabled{opacity:.4;cursor:not-allowed}
+button:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+.bar{display:flex;gap:10px 14px;align-items:center;flex-wrap:wrap;padding:10px 18px;background:#fff;border-bottom:1px solid var(--line)}
+.bar h1{font-size:16px;margin:0;margin-right:auto;letter-spacing:-.02em}.bar h1 small{font-weight:500;color:var(--muted);margin-left:8px}
+.badge{font-size:12px;font-weight:800;border-radius:6px;padding:3px 9px;background:#eef2f7;color:var(--blue)}
+.badge.REVIEW{background:#f6efe2;color:#7a5a16}.badge.FAIL{background:#f6e9ea;color:var(--red)}
+.body{flex:1;display:grid;grid-template-columns:330px minmax(0,1fr);min-height:0}
+aside{overflow:auto;border-right:1px solid var(--line);background:#fff;padding:16px 18px}
+aside h2{font-size:14px;margin:18px 0 8px}aside h2:first-child{margin-top:0}
+aside ul{list-style:none;margin:0;padding:0;display:grid;gap:7px}
+aside li{border:1px solid var(--line);border-radius:8px;padding:8px 10px;word-break:keep-all;overflow-wrap:anywhere}
+aside li.fail{border-color:#e2c5c7;background:#fbf4f4}aside li.live{border-color:#e6d9bd;background:#fcf9f1}
+aside li button{padding:2px 8px;font-size:12px;margin-top:5px}
+aside p{color:var(--muted);margin:0 0 8px}.empty{color:var(--muted)}
+iframe{width:100%;height:100%;border:0;background:var(--paper)}
+#toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:var(--ink);color:#fff;border-radius:8px;padding:9px 16px;max-width:min(680px,90vw)}
+#toast:empty{display:none}
+@media(max-width:900px){.body{grid-template-columns:1fr;grid-template-rows:auto minmax(60vh,1fr)}aside{border-right:0;border-bottom:1px solid var(--line);max-height:38vh}}
+@media print{.bar,aside,#toast{display:none}}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script type="application/json" id="payload">/*PAYLOAD*/</script>
+<script>
+'use strict';
+const P = JSON.parse(document.getElementById('payload').textContent);
+const work = P.work;
+const data = work.data;
+work.draft ??= {};
+const PROSE = [['achievement', '이번 달 성과'], ['improvement', '개선할 부분'], ['next', '다음 달에 할 일'], ['plans', '개선 계획']];
+for (const [field] of PROSE) work.draft[field] ??= data[field] ?? '';
+const history = [];
+// HTML 파서가 스크립트 안의 주석 시작과 script 태그를 만나면 닫는 태그를 놓치므로 나눠 씁니다.
+const closeTag = '</' + 'script>';
+const openTag = '<' + 'script type="module">';
+const MARKER = '<' + '!-- REPORT_SCRIPT --' + '>';
+const safeJSON = value => JSON.stringify(value).replace(/</g, '\\u003c').split(String.fromCharCode(0x2028)).join('\\u2028').split(String.fromCharCode(0x2029)).join('\\u2029');
+const el = (tag, props = {}, ...children) => { const node = Object.assign(document.createElement(tag), props); node.append(...children); return node; };
+
+function planRows() {
+  return (data.plans ?? '').split(/\r?\n/).filter(line => line.trim()).map(line => { const cells = line.split('\t'); return [cells[0] ?? '', cells[1] ?? '', cells[2] ?? '']; });
+}
+function bindings(editing) {
+  const result = JSON.parse(JSON.stringify(P.bindings));
+  result.report.summary = [['이번 달 성과', 'achievement'], ['개선할 부분', 'improvement'], ['다음 달에 할 일', 'next']]
+    .map(([title, field]) => [title, (data[field] ?? '').trim(), field]).filter(item => editing || item[1]);
+  result.report.plans = planRows().map(row => row.map(cell => cell.trim())).filter(row => row.some(Boolean));
+  if (editing) result.report.plans.push(['', '', '']);
+  result.embeddedImages = Object.fromEntries(P.images.map(name => [name, work.assets[name]]));
+  return result;
+}
+function reportHtml(editing) {
+  const values = bindings(editing);
+  const order = ['report', 'publishedPosts', 'upcomingPosts', 'embeddedImages', 'outputTitle'];
+  const script = order.map(key => `const ${key} = ${safeJSON(values[key])};`).join('\n');
+  const extra = editing ? '\n(' + inlineEditing.toString() + ')();' : '';
+  return P.template.replace(MARKER, () => `${openTag}\n${script}\n${P.renderer}${extra}\n${closeTag}`);
+}
+// 미리보기 안에서 실행됩니다. 요약과 계획 문구만 고칠 수 있고 수치는 건드리지 못합니다.
+function inlineEditing() {
+  const style = document.createElement('style');
+  style.textContent = '[data-prose]{min-height:1.5em;outline:1px dashed #a7bad8;outline-offset:2px;border-radius:3px;white-space:pre-wrap;cursor:text}[data-prose]:focus{outline:2px solid #2554a2}[data-prose]:empty::before{content:"눌러서 입력";color:#61728a;font-weight:400}@media print{[data-prose]{outline:0!important}[data-prose]:empty::before{content:none}.plan-list article:has(h3:empty):has(p:empty){display:none}}';
+  document.head.append(style);
+  const nodes = new Map();
+  for (const node of document.querySelectorAll('[data-prose]')) {
+    if (!node.dataset.prose) continue;
+    nodes.set(node.dataset.prose, node);
+    try { node.contentEditable = 'plaintext-only'; } catch { node.contentEditable = 'true'; }
+    node.setAttribute('aria-label', '리포트 문구 편집');
+    const send = kind => parent.postMessage({ kind, field: node.dataset.prose, text: node.innerText }, '*');
+    node.addEventListener('focus', () => send('leadgen-focus'));
+    node.addEventListener('input', () => send('leadgen-prose'));
+    node.addEventListener('blur', () => send('leadgen-blur'));
+    node.addEventListener('paste', event => {
+      if (node.contentEditable === 'plaintext-only') return;
+      event.preventDefault();
+      document.execCommand('insertText', false, event.clipboardData.getData('text/plain'));
+    });
+  }
+  window.addEventListener('message', event => {
+    if (event.source !== parent || event.data?.kind !== 'leadgen-set') return;
+    const node = nodes.get(event.data.field);
+    if (node) node.innerText = event.data.text;
+  });
+}
+
+function getProse(field) {
+  const plan = /^plan-(\d+)-([0-2])$/.exec(field);
+  if (!plan) return data[field] ?? '';
+  return planRows()[Number(plan[1])]?.[Number(plan[2])] ?? '';
+}
+function setProse(field, text) {
+  const plan = /^plan-(\d+)-([0-2])$/.exec(field);
+  if (!plan) { if (['achievement', 'improvement', 'next'].includes(field)) data[field] = text; return; }
+  const rows = planRows();
+  const index = Number(plan[1]);
+  if (index > rows.length || index > 100) return;
+  (rows[index] ??= ['', '', ''])[Number(plan[2])] = text.replace(/[\r\n\t]+/g, ' ');
+  data.plans = rows.map(row => row.join('\t')).join('\n');
+}
+function fieldLabel(field) {
+  const plan = /^plan-(\d+)-([0-2])$/.exec(field);
+  if (plan) return `개선 계획 ${Number(plan[1]) + 1}의 ${['제목', '실행 내용', '확인할 지표'][plan[2]]}`;
+  return PROSE.find(([name]) => name === field)?.[1] ?? field;
+}
+
+function unknownNumbers(text) {
+  const out = [];
+  for (const match of text.match(/\d[\d,]*(?:\.\d+)?/g) ?? []) {
+    const plain = match.replace(/,/g, '');
+    const digits = plain.includes('.') ? plain.split('.')[1].length : 0;
+    const value = Number(plain);
+    if (digits === 0 && value < 10) continue;
+    const scale = 10 ** digits;
+    if (!P.known.some(item => Math.abs(Math.round(item * scale) / scale - value) < 1e-9)) out.push(match);
+  }
+  return out;
+}
+function liveChecks() {
+  const out = [];
+  for (const [field, label] of PROSE) {
+    const text = data[field] ?? '';
+    if (field !== 'plans' && !text.trim()) out.push(`‘${label}’ 문구가 비어 있습니다.`);
+    const words = P.internalWords.filter(word => text.includes(word));
+    if (words.length) out.push(`‘${label}’에 내부용 표현이 있습니다: ${words.join(', ')}`);
+    const numbers = unknownNumbers(text);
+    if (numbers.length) out.push(`‘${label}’에 자료에서 확인되지 않는 숫자가 있습니다: ${numbers.join(', ')}`);
+  }
+  if (!planRows().some(row => row.some(cell => cell.trim()))) out.push('개선 계획이 비어 있습니다.');
+  return out;
+}
+function leaks(html) {
+  const text = html.replace(/data:image\/[a-z]+;base64,[A-Za-z0-9+/=]+/g, '');
+  return P.leakPatterns.map(([label, pattern]) => { const match = new RegExp(pattern).exec(text); return match && `${label}: ${match[0].slice(0, 60)}`; }).filter(Boolean);
+}
+
+const frame = el('iframe', { title: '고객사 리포트 미리보기' });
+frame.setAttribute('sandbox', 'allow-scripts allow-modals allow-popups allow-downloads');
+const side = el('aside');
+const toast = el('div', { id: 'toast' });
+toast.setAttribute('role', 'status');
+let toastTimer;
+function notify(message) { toast.textContent = message; clearTimeout(toastTimer); toastTimer = setTimeout(() => { toast.textContent = ''; }, 6000); }
+const exportButton = el('button', { className: 'primary', textContent: '고객용 HTML 저장' });
+const undoButton = el('button', { textContent: '실행 취소', disabled: true });
+const saveButton = el('button', { textContent: '편집본 저장' });
+const jsonButton = el('button', { textContent: '작업 파일(JSON)' });
+const badge = el('span', { className: 'badge' });
+
+function download(text, name, type) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  el('a', { href: url, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+function refreshSide() {
+  const fails = P.review.fails;
+  const stale = /문구가 비어|내부용 표현|확인되지 않는 숫자|개선 계획이 비어/;
+  const fixed = P.review.reviews.filter(item => !stale.test(item) || /집계 메모/.test(item));
+  const live = liveChecks();
+  const status = fails.length ? 'FAIL' : fixed.length || live.length ? 'REVIEW' : 'PASS';
+  badge.textContent = { PASS: '검사 통과', REVIEW: '확인 필요', FAIL: '내보내기 불가' }[status];
+  badge.className = 'badge ' + status;
+  exportButton.disabled = status === 'FAIL';
+  const changed = PROSE.filter(([field]) => (data[field] ?? '') !== (work.draft[field] ?? ''));
+  side.replaceChildren(
+    el('h2', { textContent: '확인이 필요한 항목' }),
+    fails.length || fixed.length || live.length ? el('ul', {},
+      ...fails.map(text => el('li', { className: 'fail', textContent: text })),
+      ...fixed.map(text => el('li', { textContent: text })),
+      ...live.map(text => el('li', { className: 'live', textContent: text }))) : el('p', { className: 'empty', textContent: '없습니다.' }),
+    fails.length ? el('p', { textContent: '빨간 항목은 이 화면에서 고칠 수 없습니다. 원본을 다시 조회해 편집본을 새로 만들어야 합니다.' }) : '',
+    el('h2', { textContent: '고친 문구' }),
+    changed.length ? el('ul', {}, ...changed.map(([field, label]) => el('li', {},
+      el('b', { textContent: label }), el('br'),
+      el('button', { textContent: '처음 문안으로 되돌리기', onclick: () => revert(field) })))) : el('p', { className: 'empty', textContent: '아직 고친 문구가 없습니다.' }),
+    el('h2', { textContent: '사용 방법' }),
+    el('p', { textContent: '오른쪽 리포트에서 점선으로 둘러싼 문구를 눌러 바로 고칩니다. 수치와 표는 원본에서 읽은 값이라 여기서 바꿀 수 없습니다.' }),
+    el('p', { textContent: '다 고쳤으면 ‘고객용 HTML 저장’을 누릅니다. 나중에 이어서 하려면 ‘편집본 저장’으로 이 파일을 다시 저장하세요. PDF는 리포트 오른쪽 위 ‘PDF로 저장’을 누릅니다.' }),
+  );
+  undoButton.disabled = !history.length;
+}
+function pushToFrame(field) { frame.contentWindow.postMessage({ kind: 'leadgen-set', field, text: getProse(field) }, '*'); }
+function revert(field) {
+  history.push({ field, before: data[field] ?? '', whole: true });
+  data[field] = work.draft[field] ?? '';
+  frame.srcdoc = reportHtml(true);
+  refreshSide();
+  notify('처음 문안으로 되돌렸습니다.');
+}
+let focused = null;
+window.addEventListener('message', event => {
+  if (event.source !== frame.contentWindow) return;
+  const { kind, field, text } = event.data ?? {};
+  if (typeof field !== 'string' || typeof text !== 'string' || text.length > 5000) return;
+  if (kind === 'leadgen-focus') { focused = { field, before: getProse(field) }; return; }
+  if (kind === 'leadgen-prose') { setProse(field, text); refreshSide(); return; }
+  if (kind === 'leadgen-blur' && focused?.field === field) {
+    if (focused.before !== getProse(field)) history.push(focused);
+    focused = null;
+    refreshSide();
+  }
+});
+undoButton.onclick = () => {
+  const last = history.pop();
+  if (!last) return;
+  if (last.whole) { data[last.field] = last.before; frame.srcdoc = reportHtml(true); }
+  else { setProse(last.field, last.before); pushToFrame(last.field); }
+  refreshSide();
+  notify(`‘${fieldLabel(last.field)}’ 수정을 취소했습니다.`);
+};
+exportButton.onclick = () => {
+  const html = reportHtml(false);
+  const found = leaks(html);
+  if (found.length) { notify('내부 정보가 남아 있어 저장하지 않았습니다. ' + found.join(' / ')); return; }
+  const open = liveChecks();
+  if (open.length && !confirm('확인이 필요한 항목이 남아 있습니다.\n\n' + open.join('\n') + '\n\n그래도 고객용 HTML을 저장할까요?')) return;
+  download(html, P.bindings.outputTitle + '.html', 'text/html;charset=utf-8');
+  notify(P.bindings.outputTitle + '.html 파일을 저장했습니다.');
+};
+saveButton.onclick = () => {
+  const copy = document.documentElement.cloneNode(true);
+  copy.querySelector('#app').replaceChildren();
+  copy.querySelector('#payload').textContent = safeJSON(P);
+  download('<!doctype html>\n' + copy.outerHTML, P.bindings.outputTitle + ' (편집본).html', 'text/html;charset=utf-8');
+  notify('편집본을 저장했습니다. 이 파일을 다시 열면 이어서 고칠 수 있습니다.');
+};
+jsonButton.onclick = () => {
+  download(JSON.stringify(work), P.bindings.outputTitle + ' 작업.json', 'application/json');
+  notify('작업 파일을 저장했습니다.');
+};
+window.addEventListener('beforeunload', event => { if (history.length) event.preventDefault(); });
+
+document.title = P.bindings.outputTitle + ' (편집본)';
+document.getElementById('app').replaceWith(el('div', { id: 'app', style: 'display:contents' },
+  el('div', { className: 'bar' },
+    el('h1', {}, P.bindings.outputTitle, el('small', { textContent: '편집본 · 내부용' })),
+    badge, undoButton, jsonButton, saveButton, exportButton),
+  el('div', { className: 'body' }, side, frame),
+  toast));
+frame.srcdoc = reportHtml(true);
+refreshSide();
+</script>
+</body>
+</html>
