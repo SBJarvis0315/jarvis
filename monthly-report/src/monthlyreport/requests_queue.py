@@ -193,7 +193,7 @@ def deliver(notion: Client, row: str, client: str, period: str,
     """소스를 합쳐 편집본을 만들고 행에 첨부합니다. FAIL 이어도 무엇이 빠졌는지 보이도록 올립니다."""
     work, home = workspace.assemble(client, period)
     result = validate.validate(work)
-    name = tables.output_name(work["data"]["client"], period) + " (편집본).html"
+    name = tables.output_name(work["data"]["client"], period) + " (초안).html"
     import json
 
     (home / "work.json").write_text(json.dumps(work, ensure_ascii=False), encoding="utf-8")
