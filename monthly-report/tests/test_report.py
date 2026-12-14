@@ -657,3 +657,18 @@ def test_upcoming_plan_in_bindings_and_regeneration(tmp_path, monkeypatch, full_
     again, _ = workspace.assemble(name, period)
     assert again["data"]["upcomingPlan"] == "네이버\t6\t사람이 쓴 안내" and again["data"]["upcoming"] == "네이버\t사람이 넣은 글"
     assert again["manualUpcoming"] is True and not any(note.startswith("발행 예정:") for note in again["warnings"])
+
+
+def test_web_captures_allow_manual_extras_up_to_ten(full_work):
+    work = copy.deepcopy(full_work)
+    rows = [line for line in work["data"]["web"].splitlines() if line.strip()]
+    assert rows
+    work["data"]["web"] = "\n".join(rows[:1] * 10)
+    assert not any("장까지" in item for item in validate.validate(work).fails)
+    assert len(model.build(work["data"])["report"]["webEvidence"]) == 10
+    work["data"]["web"] = "\n".join(rows[:1] * 11)
+    assert any("web는 실측 대표 사례 10장까지" in item for item in validate.validate(work).fails)
+    work = copy.deepcopy(full_work)
+    soha = [line for line in work["data"]["soha"].splitlines() if line.strip()]
+    work["data"]["soha"] = "\n".join(soha[:1] * 4)
+    assert any("soha는 실측 대표 사례 3장까지" in item for item in validate.validate(work).fails)

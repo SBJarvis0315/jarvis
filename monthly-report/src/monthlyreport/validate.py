@@ -249,8 +249,9 @@ def validate(work: Any) -> Result:
     for field_name, (minimum, maximum) in tables.COLUMNS.items():
         seen: set[str] = set()
         rows = tables.parse(field_name, data.get(field_name, ""))
-        if field_name in ("soha", "web") and len(rows) > 3:
-            result.fails.append(f"{field_name}는 실측 대표 사례 3장까지 담습니다.")
+        limit = tables.EVIDENCE_LIMIT.get(field_name)
+        if limit and len(rows) > limit:
+            result.fails.append(f"{field_name}는 실측 대표 사례 {limit}장까지 담습니다.")
         for index, cells in enumerate(rows, 1):
             if not minimum <= len(cells) <= maximum or not cells[0]:
                 result.fails.append(
