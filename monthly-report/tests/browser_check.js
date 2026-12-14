@@ -67,6 +67,36 @@ const assert = require('assert');
   assert.strictEqual(await prose.innerText(), before);
   assert.strictEqual(await frame.locator('#gsc').innerText(), numbers);
 
+  // 수치 고치기 — 평소에는 잠겨 있고, 풀어서 고치면 화면·기록·고객용 HTML 에 반영된다
+  const fs = require('fs');
+  const live = () => studio.frames().find(item => item !== studio.mainFrame());
+  const cited = 'input[aria-label="우리 사이트 인용률 당월"]';
+  assert.strictEqual(await studio.locator('.numbers input').count(), 0);
+  await studio.locator('button', { hasText: '수치 잠금 풀기' }).click();
+  assert.strictEqual(await studio.locator(cited).inputValue(), '18.36');
+  await studio.locator(cited).fill('abc');
+  await studio.locator(cited).press('Enter');
+  assert.strictEqual(await studio.locator(cited).inputValue(), '18.36');                    // 숫자가 아니면 받지 않는다
+  await studio.locator(cited).fill('19.1');
+  await studio.locator(cited).press('Enter');
+  await studio.waitForTimeout(600);
+  assert.match(await live().locator('#metrics').innerText(), /19\.1/);
+  assert.doesNotMatch(await live().locator('#metrics').innerText(), /18\.4%/);            // 화면은 소수 첫째 자리까지
+  assert.match(await studio.locator('aside').innerText(), /18\.36 → 19\.1 \(사람이 수정\)/);
+  assert.match(await live().locator('[data-prose="improvement"]').innerText(), /./);          // 문구 편집은 그대로
+  const [exported] = await Promise.all([studio.waitForEvent('download'), studio.locator('button', { hasText: '고객용 HTML 저장' }).click()]);
+  const clientFile = path.join(dir, 'corrected-client.html');
+  await exported.saveAs(clientFile);
+  const clientHtml = fs.readFileSync(clientFile, 'utf8');
+  assert.match(clientHtml, /19\.1/);
+  assert.doesNotMatch(clientHtml, /사람이 수정|overrides|수치 고치기/);
+  const [saved] = await Promise.all([studio.waitForEvent('download'), studio.locator('button', { hasText: '편집본 저장' }).click()]);
+  await saved.saveAs(path.join(dir, 'corrected-studio.html'));                               // 파이썬 쪽에서 이어서 확인
+  await studio.locator('button', { hasText: '원래 값으로' }).click();
+  await studio.waitForTimeout(600);
+  assert.match(await live().locator('#metrics').innerText(), /18\.4%/);
+  assert.doesNotMatch(await studio.locator('aside').innerText(), /사람이 수정/);
+
   assert.deepStrictEqual(problems, []);
   await browser.close();
   console.log('OK');

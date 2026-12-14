@@ -503,3 +503,24 @@ def test_google_collector_never_turns_missing_into_zero():
     assert "current" in google_source.search([early], "2026-11", "shesmedi.co.kr", today=date(2026, 12, 14))
     with pytest.raises(google_source.GoogleAccessError, match="연결 설정"):
         google_source.accounts({})
+
+
+def test_human_corrected_numbers_survive_regeneration(full_work):
+    data = copy.deepcopy(full_work["data"])  # 원본에서 새로 읽은 값(18.36)
+    override = {"field": "metrics", "label": tables.CITATION_KPI, "column": 2, "from": "18.36", "to": "19.1"}
+    kept, notes = workspace.apply_overrides(data, [override, {"field": "published", "label": "x", "column": 1}])
+    row = next(cells for cells in tables.parse("metrics", data["metrics"]) if cells[0] == tables.CITATION_KPI)
+    assert row[2] == "19.1" and kept == [override] and notes == []
+    assert not validate.validate({**full_work, "data": data}).fails
+    assert "18.36 → 19.1" in workspace.override_notes({"overrides": kept})[0]
+
+    # 원본이 그 사이 달라졌으면 사람이 고친 값을 유지하되 알려 줍니다.
+    data = copy.deepcopy(full_work["data"])
+    data["metrics"] = data["metrics"].replace("\t18.36\t", "\t18.9\t")
+    kept, notes = workspace.apply_overrides(data, [override])
+    assert "새로 읽은 값(18.9)" in notes[0] and "\t19.1\t" in data["metrics"]
+
+    # 그 행이 사라졌으면 억지로 넣지 않습니다.
+    gone = {**override, "label": "없는 지표"}
+    assert workspace.apply_overrides(copy.deepcopy(full_work["data"]), [gone]) == ([], [
+        "사람이 고친 수치(핵심 지표 · 없는 지표 · 당월)는 이번 원본에 그 행이 없어 적용하지 않았습니다."])

@@ -40,3 +40,9 @@ def test_reports_in_a_real_browser(full_work, tmp_path):
     run = subprocess.run([NODE, str(Path(__file__).with_name("browser_check.js")), str(tmp_path)],
                          capture_output=True, text=True, timeout=180)
     assert run.returncode == 0, run.stdout + run.stderr
+
+    # 고친 편집본을 다시 올리면 사람이 고친 수치와 기록이 남습니다.
+    work = render.load_work(tmp_path / "corrected-studio.html")
+    assert work["overrides"] == [{"field": "metrics", "label": tables.CITATION_KPI, "column": 2, "from": "18.36", "to": "19.1"}]
+    row = next(cells for cells in tables.parse("metrics", work["data"]["metrics"]) if cells[0] == tables.CITATION_KPI)
+    assert row[2] == "19.1"

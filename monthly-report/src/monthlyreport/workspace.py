@@ -174,8 +174,57 @@ def assemble(client: str, period: str) -> tuple[dict[str, Any], Path]:
             before, original = old.get("data", {}).get(name, ""), old.get("draft", {}).get(name, "")
             if before != original and name not in forced:
                 data[name] = before
+    overrides: list[dict[str, Any]] = []
+    if previous.exists():  # 사람이 고친 수치도 남깁니다. 새로 읽은 값이 달라졌으면 알려 줍니다.
+        overrides, notes = apply_overrides(data, old.get("overrides", []))
+        warnings += notes
     work = {"version": 1, "data": data, "assets": assets, "warnings": list(dict.fromkeys(warnings)), "draft": draft}
+    if overrides:
+        work["overrides"] = overrides
     return work, home
+
+
+#: 편집본에서 사람이 고칠 수 있는 소하 표와 열(1 전월, 2 당월, 3 설명)
+OVERRIDE_FIELDS = {"metrics": "핵심 지표", "channels": "채널별 노출", "categories": "질문 유형별 노출",
+                   "competitors": "경쟁 비교"}
+OVERRIDE_COLUMNS = {1: "전월", 2: "당월", 3: "설명"}
+
+
+def apply_overrides(data: dict[str, str], overrides: Any) -> tuple[list[dict[str, Any]], list[str]]:
+    """사람이 고친 수치를 새로 합친 data 에 다시 얹습니다. (적용한 기록, 내부 경고)"""
+    kept: list[dict[str, Any]] = []
+    notes: list[str] = []
+    for item in overrides if isinstance(overrides, list) else []:
+        if not isinstance(item, dict) or item.get("field") not in OVERRIDE_FIELDS:
+            continue
+        field, label, column = item["field"], str(item.get("label", "")), item.get("column")
+        if column not in OVERRIDE_COLUMNS or (column == 3 and field != "metrics"):
+            continue
+        where = f"{OVERRIDE_FIELDS[field]} · {label} · {OVERRIDE_COLUMNS[column]}"
+        rows = tables.parse(field, data.get(field, ""))
+        row = next((cells for cells in rows if cells and cells[0] == label), None)
+        if row is None:
+            notes.append(f"사람이 고친 수치({where})는 이번 원본에 그 행이 없어 적용하지 않았습니다.")
+            continue
+        row += [""] * (column + 1 - len(row))
+        before, after = str(item.get("from", "")), str(item.get("to", ""))
+        if row[column] not in (before, after):
+            notes.append(f"{where}: 새로 읽은 값({row[column] or '빈칸'})이 고칠 당시 값({before or '빈칸'})과 다릅니다. "
+                         f"사람이 고친 값({after or '빈칸'})을 유지했습니다.")
+        row[column] = after
+        data[field] = tables.serialize(rows)
+        kept.append({"field": field, "label": label, "column": column, "from": before, "to": after})
+    return kept, notes
+
+
+def override_notes(work: dict[str, Any]) -> list[str]:
+    """노션 '확인할 항목'에 남기는 기록. 검사 결과(통과·확인 필요)는 바꾸지 않습니다."""
+    out = []
+    for item in work.get("overrides", []) if isinstance(work.get("overrides"), list) else []:
+        if isinstance(item, dict) and item.get("field") in OVERRIDE_FIELDS and item.get("column") in OVERRIDE_COLUMNS:
+            out.append(f"사람이 고친 수치 — {OVERRIDE_FIELDS[item['field']]} · {item.get('label')} · "
+                       f"{OVERRIDE_COLUMNS[item['column']]}: {item.get('from') or '빈칸'} → {item.get('to') or '빈칸'}")
+    return out
 
 
 def adopt(work: dict[str, Any]) -> Path:

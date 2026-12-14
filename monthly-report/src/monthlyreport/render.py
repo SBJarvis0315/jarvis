@@ -63,8 +63,15 @@ def studio_html(work: dict[str, Any]) -> str:
         "known": validate.known_numbers(data),
         "internalWords": list(validate.INTERNAL_WORDS),
         "leakPatterns": [list(item) for item in validate.LEAK_PATTERNS],
+        "editable": {"fields": workspace_fields(), "columns": {"1": "전월", "2": "당월", "3": "설명"}},
     }
     return _read("studio.html").replace("/*PAYLOAD*/", safe_json(payload))
+
+
+def workspace_fields() -> dict[str, str]:
+    from .workspace import OVERRIDE_FIELDS
+
+    return dict(OVERRIDE_FIELDS)
 
 
 def extract_work(html: str) -> dict[str, Any]:

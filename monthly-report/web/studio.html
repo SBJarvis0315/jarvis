@@ -21,6 +21,12 @@ aside li{border:1px solid var(--line);border-radius:8px;padding:8px 10px;word-br
 aside li.fail{border-color:#e2c5c7;background:#fbf4f4}aside li.live{border-color:#e6d9bd;background:#fcf9f1}
 aside li button{padding:2px 8px;font-size:12px;margin-top:5px}
 aside p{color:var(--muted);margin:0 0 8px}.empty{color:var(--muted)}
+.numbers{display:grid;gap:10px;margin:8px 0}.numbers fieldset{border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin:0;min-width:0}
+.numbers legend{font-weight:800;padding:0 4px}.numbers .row{display:grid;grid-template-columns:minmax(0,1fr) 62px 62px;gap:5px;align-items:center;padding:3px 0}
+.numbers .row.head{color:var(--muted);font-size:12px}.numbers .row span{overflow-wrap:anywhere}
+.numbers input{font:inherit;width:100%;border:1px solid var(--line);border-radius:6px;padding:3px 5px;text-align:right;font-variant-numeric:tabular-nums}
+.numbers input.note{grid-column:1/-1;text-align:left;font-size:12px}.numbers input.changed{border-color:#c79a2b;background:#fcf9f1}
+.numbers input:focus-visible{outline:3px solid var(--blue);outline-offset:1px}
 iframe{width:100%;height:100%;border:0;background:var(--paper)}
 #toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:var(--ink);color:#fff;border-radius:8px;padding:9px 16px;max-width:min(680px,90vw)}
 #toast:empty{display:none}
@@ -40,6 +46,9 @@ work.draft ??= {};
 const PROSE = [['achievement', '이번 달 성과'], ['improvement', '개선할 부분'], ['next', '다음 달에 할 일'], ['plans', '개선 계획']];
 for (const [field] of PROSE) work.draft[field] ??= data[field] ?? '';
 const history = [];
+work.overrides ??= [];
+let unlocked = false;
+let scrollY = 0;
 // HTML 파서가 스크립트 안의 주석 시작과 script 태그를 만나면 닫는 태그를 놓치므로 나눠 씁니다.
 const closeTag = '</' + 'script>';
 const openTag = '<' + 'script type="module">';
@@ -63,11 +72,19 @@ function reportHtml(editing) {
   const values = bindings(editing);
   const order = ['report', 'publishedPosts', 'upcomingPosts', 'embeddedImages', 'outputTitle'];
   const script = order.map(key => `const ${key} = ${safeJSON(values[key])};`).join('\n');
-  const extra = editing ? '\n(' + inlineEditing.toString() + ')();' : '';
+  const extra = editing ? '\n(' + inlineEditing.toString() + ')(' + Number(scrollY) + ');' : '';
   return P.template.replace(MARKER, () => `${openTag}\n${script}\n${P.renderer}${extra}\n${closeTag}`);
 }
 // 미리보기 안에서 실행됩니다. 요약과 계획 문구만 고칠 수 있고 수치는 건드리지 못합니다.
-function inlineEditing() {
+function inlineEditing(startY) {
+  // 수치를 고치면 화면을 다시 그립니다. 보던 위치로 돌아가도록 스크롤 위치를 주고받습니다.
+  if (startY) requestAnimationFrame(() => scrollTo(0, startY));
+  let ticking = false;
+  addEventListener('scroll', () => {
+    if (ticking) return;
+    ticking = true;
+    setTimeout(() => { ticking = false; parent.postMessage({ kind: 'leadgen-scroll', y: scrollY }, '*'); }, 150);
+  }, { passive: true });
   const style = document.createElement('style');
   style.textContent = '[data-prose]{min-height:1.5em;outline:1px dashed #a7bad8;outline-offset:2px;border-radius:3px;white-space:pre-wrap;cursor:text}[data-prose]:focus{outline:2px solid #2554a2}[data-prose]:empty::before{content:"눌러서 입력";color:#61728a;font-weight:400}@media print{[data-prose]{outline:0!important}[data-prose]:empty::before{content:none}.plan-list article:has(h3:empty):has(p:empty){display:none}}';
   document.head.append(style);
@@ -183,11 +200,96 @@ function refreshSide() {
     changed.length ? el('ul', {}, ...changed.map(([field, label]) => el('li', {},
       el('b', { textContent: label }), el('br'),
       el('button', { textContent: '처음 문안으로 되돌리기', onclick: () => revert(field) })))) : el('p', { className: 'empty', textContent: '아직 고친 문구가 없습니다.' }),
+    ...numberSection(),
     el('h2', { textContent: '사용 방법' }),
-    el('p', { textContent: '오른쪽 리포트에서 점선으로 둘러싼 문구를 눌러 바로 고칩니다. 수치와 표는 원본에서 읽은 값이라 여기서 바꿀 수 없습니다.' }),
+    el('p', { textContent: '오른쪽 리포트에서 점선으로 둘러싼 문구를 눌러 바로 고칩니다. 수치는 원본에서 읽은 값이라 잠겨 있고, 원본 화면과 다를 때만 위 ‘수치 고치기’에서 잠금을 풀어 고칩니다.' }),
     el('p', { textContent: '다 고쳤으면 ‘고객용 HTML 저장’을 누릅니다. 나중에 이어서 하려면 ‘편집본 저장’으로 이 파일을 다시 저장하세요. PDF는 리포트 오른쪽 위 ‘PDF로 저장’을 누릅니다.' }),
   );
   undoButton.disabled = !history.length;
+}
+// ── 수치 고치기: 소하 표의 전월·당월 값만. 고친 기록은 work.overrides 에 남고 고객용 HTML 에는 들어가지 않습니다.
+const NUMBER_FIELDS = Object.entries(P.editable?.fields ?? {});
+const COLUMN = P.editable?.columns ?? {};
+const tsv = field => (data[field] ?? '').split(/\r?\n/).filter(line => line.trim()).map(line => line.split('\t'));
+const tidy = value => String(Math.round(value * 100) / 100);
+function overrideOf(field, label, column) { return work.overrides.find(item => item.field === field && item.label === label && item.column === column); }
+function checkNumber(field, label, column, text) {
+  if (column === 3) return { value: text.replace(/[\r\n\t]+/g, ' ').trim() };
+  const raw = text.replace(/[,%\s]/g, '').replace(/위$/, '');
+  if (!raw) return column === 1 && field === 'metrics' ? { value: '' } : { error: '이 값은 비울 수 없습니다.' };
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 0) return { error: '숫자만 넣을 수 있습니다.' };
+  if (field === 'metrics' && label === '브랜드 순위') return Number.isInteger(value) && value >= 1 ? { value: String(value) } : { error: '순위는 1 이상의 정수입니다.' };
+  if (value > 100) return { error: '비율은 0부터 100 사이입니다.' };
+  return { value: tidy(value) };
+}
+function patchBinding(field, label, column, value) {
+  const report = P.bindings.report;
+  const number = value === '' ? null : Number(value);
+  if (field === 'metrics') {
+    const row = report.aiMetrics.find(item => item[0] === label);
+    if (!row) return;
+    if (column === 3) row[3] = value ? [value] : [];
+    else row[column] = number;
+  } else {
+    const row = report[field].find(item => item[0] === label);
+    if (row) row[column] = field === 'competitors' ? value + '%' : number;
+  }
+}
+function setNumber(field, label, column, value, silent) {
+  const rows = tsv(field);
+  const row = rows.find(cells => cells[0] === label);
+  if (!row) return false;
+  while (row.length <= column) row.push('');
+  const before = row[column];
+  if (before === value) return false;
+  row[column] = value;
+  data[field] = rows.map(cells => cells.join('\t')).join('\n');
+  patchBinding(field, label, column, value);
+  const record = overrideOf(field, label, column);
+  if (record) {
+    record.to = value;
+    if (record.from === value) work.overrides.splice(work.overrides.indexOf(record), 1);
+  } else work.overrides.push({ field, label, column, from: before, to: value });
+  for (const found of value.match(/\d[\d,]*(?:\.\d+)?/g) ?? []) P.known.push(Number(found.replace(/,/g, '')));
+  if (!silent) history.push({ number: { field, label, column, before } });
+  frame.srcdoc = reportHtml(true);
+  return true;
+}
+function numberInput(field, label, column, value) {
+  const input = el('input', { value, className: column === 3 ? 'note' : '' });
+  input.setAttribute('aria-label', `${label} ${COLUMN[column]}`);
+  if (column !== 3) input.inputMode = 'decimal';
+  if (overrideOf(field, label, column)) input.classList.add('changed');
+  input.addEventListener('keydown', event => { if (event.key === 'Enter') input.blur(); });
+  input.addEventListener('change', () => {
+    const checked = checkNumber(field, label, column, input.value);
+    if (checked.error) { notify(`${label} ${COLUMN[column]}: ${checked.error}`); input.value = value; return; }
+    if (setNumber(field, label, column, checked.value)) { refreshSide(); notify(`${label} ${COLUMN[column]} 값을 고쳤습니다. 고친 기록이 남습니다.`); }
+    else input.value = value;
+  });
+  return input;
+}
+function numberSection() {
+  const tables = NUMBER_FIELDS.map(([field, title]) => [field, title, tsv(field)]).filter(([, , rows]) => rows.length);
+  if (!tables.length) return [];
+  const out = [el('h2', { textContent: '수치 고치기' })];
+  if (work.overrides.length) out.push(el('ul', {}, ...work.overrides.map(item => el('li', { className: 'live' },
+    el('b', { textContent: `${P.editable.fields[item.field]} · ${item.label} · ${COLUMN[item.column]}` }), el('br'),
+    `${item.from || '빈칸'} → ${item.to || '빈칸'} (사람이 수정)`, el('br'),
+    el('button', { textContent: '원래 값으로', onclick: () => { setNumber(item.field, item.label, item.column, item.from); refreshSide(); notify('원래 값으로 되돌렸습니다.'); } })))));
+  out.push(el('p', { textContent: unlocked
+    ? '원본 화면(소하)을 보고 확인한 값만 넣으세요. 증감과 그래프는 자동으로 다시 계산되고, 고친 기록은 내부용으로만 남습니다.'
+    : '수치는 원본에서 자동으로 읽은 값입니다. 원본 화면과 다를 때만 잠금을 풀어 고치세요.' }));
+  out.push(el('button', { textContent: unlocked ? '수치 잠그기' : '수치 잠금 풀기', onclick: () => { unlocked = !unlocked; refreshSide(); } }));
+  if (unlocked) out.push(el('div', { className: 'numbers' }, ...tables.map(([field, title, rows]) => el('fieldset', {},
+    el('legend', { textContent: title }),
+    el('div', { className: 'row head' }, el('span', {}), el('span', { textContent: '전월' }), el('span', { textContent: '당월' })),
+    ...rows.flatMap(cells => [
+      el('div', { className: 'row' }, el('span', { textContent: cells[0] }), numberInput(field, cells[0], 1, cells[1] ?? ''), numberInput(field, cells[0], 2, cells[2] ?? '')),
+      ...(field === 'metrics' && (cells[3] ?? '') ? [el('div', { className: 'row' }, numberInput(field, cells[0], 3, cells[3]))] : []),
+    ])))));
+  return out;
 }
 function pushToFrame(field) { frame.contentWindow.postMessage({ kind: 'leadgen-set', field, text: getProse(field) }, '*'); }
 function revert(field) {
@@ -201,6 +303,7 @@ let focused = null;
 window.addEventListener('message', event => {
   if (event.source !== frame.contentWindow) return;
   const { kind, field, text } = event.data ?? {};
+  if (kind === 'leadgen-scroll') { if (Number.isFinite(event.data.y)) scrollY = Math.max(0, event.data.y); return; }
   if (typeof field !== 'string' || typeof text !== 'string' || text.length > 5000) return;
   if (kind === 'leadgen-focus') { focused = { field, before: getProse(field) }; return; }
   if (kind === 'leadgen-prose') { setProse(field, text); refreshSide(); return; }
@@ -213,6 +316,7 @@ window.addEventListener('message', event => {
 undoButton.onclick = () => {
   const last = history.pop();
   if (!last) return;
+  if (last.number) { setNumber(last.number.field, last.number.label, last.number.column, last.number.before, true); refreshSide(); notify('수치 수정을 취소했습니다.'); return; }
   if (last.whole) { data[last.field] = last.before; frame.srcdoc = reportHtml(true); }
   else { setProse(last.field, last.before); pushToFrame(last.field); }
   refreshSide();

@@ -162,7 +162,7 @@ def deliver(notion: Client, row: str, client: str, period: str) -> dict[str, Any
     target = home / name
     target.write_text(render.studio_html(work), encoding="utf-8")
     upload_id = upload(notion, target, name)
-    notes = [f"[내보내기 불가] {item}" for item in result.fails] + list(result.reviews)
+    notes = [f"[내보내기 불가] {item}" for item in result.fails] + list(result.reviews) + workspace.override_notes(work)
     update(notion, row, **{
         "편집본": {"files": [{"type": "file_upload", "file_upload": {"id": upload_id}, "name": name}]},
         "고친 편집본": {"files": []},
