@@ -57,7 +57,10 @@ def main(argv: list[str] | None = None) -> int:
         sub.add_argument("client")
         sub.add_argument("period")
         # soha·google 은 원본 파일을 생략하면 직접 읽어 옵니다.
-        sub.add_argument("source", type=Path, nargs="?" if name in ("soha", "google") else None)
+        sub.add_argument("source", type=Path, nargs="?" if name in ("soha", "google", "web") else None)
+        if name == "web":
+            # 원본 파일 대신 변형 질문을 주면 AI 서비스에 직접 물어 실제 답변 화면을 찍습니다.
+            sub.add_argument("--ask", action="append", default=[], metavar="질문")
     for name in ("check", "export", "studio", "adopt"):
         sub = commands.add_parser(name)
         sub.add_argument("file", type=Path)
@@ -117,7 +120,8 @@ def main(argv: list[str] | None = None) -> int:
 
             domain = workspace.profile(args.client).get("domain", "")  # 비어 있으면 소하 계정의 사이트에서 알아냅니다.
             try:
-                raw = soha_source.fetch(args.client, args.period, domain)
+                folder = workspace.folder(args.client, args.period)
+                raw = soha_source.fetch(args.client, args.period, domain, folder)
             except (soha_source.SohaAccessError, notion_source_error()) as exc:
                 # 읽지 못한 이유를 소스로 남겨 편집본의 '확인이 필요한 항목'에 나오게 합니다.
                 path = workspace.save_source(args.client, args.period, "soha", {"warnings": [f"Soha: {exc}"]})
@@ -132,6 +136,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"saved": str(path), "domain": source.get("domain"), "current": current["date"],
                               "previous": (raw.get("previous") or {}).get("date"),
                               "questions": len(current["prompts"]), "summary": current["summary"],
+                              "captures": len(raw.get("evidence") or []),
                               "warnings": source["warnings"]}, ensure_ascii=False, indent=1))
             return 0
         if args.command == "google" and args.source is None:
@@ -152,6 +157,36 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"saved": str(path), "fields": sorted(source["data"]),
                               "search": raw.get("search", {}).get("property") or "없음",
                               "ga": raw.get("ga", {}).get("property_id") or "없음",
+                              "warnings": source["warnings"]}, ensure_ascii=False, indent=1))
+            return 2 if source["warnings"] else 0
+        if args.command == "web" and args.source is None:
+            from . import web_source
+
+            folder = workspace.folder(args.client, args.period)
+            if not (folder / "soha-raw.json").exists():
+                print("먼저 soha 를 수집하세요(브랜드명·도메인·KPI 질문이 거기서 나옵니다).", file=sys.stderr)
+                return 1
+            current = json.loads((folder / "soha-raw.json").read_text(encoding="utf-8"))["current"]
+            brand = next((str(item["name"]) for item in current.get("competitors", []) if item.get("own")), "")
+            domain = workspace.domain_of(args.client, args.period)
+            kpi = [prompt["text"] for prompt in current["prompts"]]
+            if not args.ask:
+                # 변형 질문의 바탕이 되는, 이번 달 브랜드가 언급된 KPI 질문을 보여 줍니다.
+                basis = [p["text"] for p in current["prompts"] if any(a.get("mentioned") for a in p["answers"])]
+                print(json.dumps({"need": "--ask 로 같은 의도의 변형 질문 3~6개(고객사명·주소 없이)", "mentioned_kpi": basis},
+                                 ensure_ascii=False, indent=1))
+                return 2
+            try:
+                jobs = web_source.plan(args.ask, brand, domain, kpi)
+            except web_source.WebQuestionError as exc:
+                print(str(exc), file=sys.stderr)
+                return 1
+            evidence, notes = web_source.capture(jobs, brand, domain, folder)
+            source = workspace.convert("web", {"evidence": evidence}, args.client, args.period, folder)
+            source["warnings"] += notes
+            path = workspace.save_source(args.client, args.period, "web", source)
+            print(json.dumps({"saved": str(path), "asked": len(jobs), "captures": len(evidence),
+                              "used": [[item["channel"], item["question"]] for item in evidence],
                               "warnings": source["warnings"]}, ensure_ascii=False, indent=1))
             return 2 if source["warnings"] else 0
         if args.command in ("soha", "google", "web", "prose"):

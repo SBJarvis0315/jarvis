@@ -110,6 +110,7 @@ def convert(kind: str, raw: dict[str, Any], client: str, period: str, base: Path
             warnings.append(f"Soha: {exc} 이 소스를 보류했습니다.")
         if raw.get("evidence") and data:
             data["soha"], assets = _evidence(raw["evidence"], base)
+        warnings += [str(note) for note in raw.get("evidence_warnings") or []]
     elif kind == "web":
         data["web"], assets = _evidence(raw.get("evidence", []), base)
     elif kind == "google":

@@ -11,7 +11,7 @@ import base64
 import binascii
 import re
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -293,10 +293,18 @@ def validate(work: Any) -> Result:
     # ── 보고 월 이후의 웹 질의를 과거 실적으로 소급하지 않습니다 ──
     _, month_end = tables.month_range(data["period"])
     for cells in tables.parse("web", data.get("web", "")):
-        if len(cells) > 2 and re.fullmatch(r"\d{4}-\d{2}-\d{2}", cells[2]) and cells[2] > month_end.isoformat():
+        # 리포트를 만드는 익월 초(10일까지)에 직접 확인한 화면은 확인일을 그대로 표시해 씁니다. 그보다 늦으면 사람이 봅니다.
+        if (len(cells) > 2 and re.fullmatch(r"\d{4}-\d{2}-\d{2}", cells[2])
+                and cells[2] > (month_end + timedelta(days=10)).isoformat()):
             result.reviews.append(
-                f"AI 웹 답변 캡처({cells[0]}, {cells[2]})의 확인일이 집계 월 이후입니다. 이 달의 실적으로 써도 되는지 확인하세요."
+                f"AI 웹 답변 캡처({cells[0]}, {cells[2]})의 확인일이 집계 월보다 많이 늦습니다. 써도 되는지 확인하세요."
             )
+
+    # ── 소하 수치가 있으면 두 증빙 영역은 필수입니다 ──
+    if data.get("metrics", "").strip():
+        for field_name, label in (("soha", "Soha 노출 사례"), ("web", "AI 웹 답변")):
+            if not tables.parse(field_name, data.get(field_name, "")):
+                result.reviews.append(f"필수 영역 ‘{label}’에 실제 답변 캡처가 없습니다. 다시 수집하거나 캡처를 넣어 주세요.")
 
     # ── 자료가 전혀 없으면 완료가 아닙니다 ──
     if not any(data.get(name, "").strip() for name in ("metrics", "prompts", "search", "ga", "gaChannels", "published")):

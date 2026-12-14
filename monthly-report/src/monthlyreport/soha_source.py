@@ -29,6 +29,7 @@ BASE = "https://www.soha-ai.com"
 FEATURES = "account,insights,sites,prompts,analysis"
 REDIRECT = "http://127.0.0.1:53682/callback"
 LOGIN_SCRIPT = Path(__file__).resolve().parents[2] / "tools" / "soha_login.js"
+CAPTURE_SCRIPT = Path(__file__).resolve().parents[2] / "tools" / "soha_capture.js"
 CHANNELS = {
     "chatgpt": "ChatGPT", "claude": "Claude", "perplexity": "Perplexity", "gemini": "Gemini",
     "naver-ai-briefing": "Naver AI 브리핑", "naver-ai-tab": "Naver AI 탭",
@@ -251,9 +252,72 @@ def collect(session: Session, period: str, domain: str = "") -> dict[str, Any]:
     }
 
 
-def fetch(client: str, period: str, domain: str = "") -> dict[str, Any]:
-    """노션에서 계정 행을 찾아 로그인하고 두 달치를 읽어 옵니다."""
+def candidates(current: dict[str, Any], limit: int = 6) -> list[dict[str, Any]]:
+    """캡처할 답변 후보. 언급+자사 인용 > 언급 > 인용 순으로, 질문과 채널이 겹치지 않게 고릅니다."""
+    scored = []
+    for prompt in current.get("prompts", []):
+        for answer in prompt["answers"]:
+            score = (2 if answer.get("mentioned") else 0) + (1 if answer.get("own_citations") else 0)
+            if score:
+                scored.append((-score, prompt["text"], answer["channel"], prompt["id"]))
+    picked: list[dict[str, Any]] = []
+    for distinct in (True, False):  # 먼저 서로 다른 질문·채널로, 모자라면 질문만 다르게
+        for _, text, channel, prompt_id in sorted(scored):
+            if len(picked) >= limit or any(item["id"] == prompt_id for item in picked):
+                continue
+            if distinct and any(item["channel"] == channel for item in picked):
+                continue
+            picked.append({"id": prompt_id, "channel": channel, "question": text, "date": current["date"]})
+    return picked
+
+
+def capture(user: str, password: str, raw: dict[str, Any], folder: Path) -> tuple[list[dict[str, Any]], list[str]]:
+    """소하 '프롬프트 상세' 화면을 그대로 찍어 최대 3장. 찍지 못하면 빈 목록과 사유를 돌려줍니다(화면을 지어내지 않습니다)."""
+    current = raw["current"]
+    jobs = candidates(current)
+    if not jobs:
+        return [], ["Soha 노출 사례: 이번 달 분석에 브랜드 언급·자사 인용 답변이 없어 캡처할 화면이 없습니다."]
+    folder.mkdir(parents=True, exist_ok=True)
+    for index, job in enumerate(jobs, 1):
+        job["file"] = str(folder / f"soha-capture-{index}.jpg")
+    brand = next((str(item["name"]) for item in current.get("competitors", []) if item.get("own")), "")
+    env = dict(os.environ, SOHA_ID=user, SOHA_PW=password, DOMAIN=tables.bare_domain(raw.get("expected_domain", "")),
+               BRAND=brand, JOBS=json.dumps(jobs, ensure_ascii=False))
+    try:
+        run = subprocess.run(["node", str(CAPTURE_SCRIPT)], env=env, capture_output=True, text=True, timeout=420)
+    except subprocess.TimeoutExpired:
+        return [], ["Soha 노출 사례: 답변 화면 캡처가 제한 시간 안에 끝나지 않았습니다."]
+    shots: dict[str, dict[str, Any]] = {}
+    problems: list[str] = []
+    for line in run.stdout.splitlines():
+        if line.startswith("SHOT "):
+            shot = json.loads(line[5:])
+            shots[shot["file"]] = shot
+        elif line.startswith("STOP "):
+            problems.append(line[5:].strip())
+        elif line.startswith("SKIP "):
+            problems.append(str(json.loads(line[5:]).get("reason", "")))
+    evidence = []
+    # 화면에서 브랜드명이 보이는 장을 먼저 씁니다.
+    for job in sorted(jobs, key=lambda item: not (shots.get(item["file"]) or {}).get("mentioned")):
+        shot = shots.get(job["file"])
+        if shot and Path(job["file"]).exists() and len(evidence) < 3:
+            evidence.append({"channel": job["channel"], "question": job["question"], "date": job["date"],
+                             "image": Path(job["file"]).name, "mentioned": bool(shot.get("mentioned")),
+                             "cited_url": shot.get("cited") or ""})
+    if evidence:
+        return evidence, []
+    reason = problems[0] if problems else "화면을 열지 못했습니다."
+    return [], [f"Soha 노출 사례: 답변 화면을 캡처하지 못했습니다({reason}). "
+                "필수 영역이니 '다시 생성'하거나 캡처를 직접 넣어 주세요."]
+
+
+def fetch(client: str, period: str, domain: str = "", folder: Path | None = None) -> dict[str, Any]:
+    """노션에서 계정 행을 찾아 로그인하고 두 달치를 읽어 옵니다. folder 를 주면 답변 화면 캡처도 함께 찍습니다."""
     notion = notion_source.client()
     _, page = notion_source.find_project(notion, client)
     user, password = account(notion, page)
-    return collect(login(user, password, domain), period, domain)
+    raw = collect(login(user, password, domain), period, domain)
+    if folder is not None:
+        raw["evidence"], raw["evidence_warnings"] = capture(user, password, raw, folder)
+    return raw

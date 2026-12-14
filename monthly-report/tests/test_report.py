@@ -524,3 +524,69 @@ def test_human_corrected_numbers_survive_regeneration(full_work):
     gone = {**override, "label": "없는 지표"}
     assert workspace.apply_overrides(copy.deepcopy(full_work["data"]), [gone]) == ([], [
         "사람이 고친 수치(핵심 지표 · 없는 지표 · 당월)는 이번 원본에 그 행이 없어 적용하지 않았습니다."])
+
+
+# ── 증빙 캡처(필수 영역) ──────────────────────────────────────────────
+
+def test_capture_candidates_prefer_mention_and_spread_channels():
+    from monthlyreport import soha_source
+
+    def prompt(pid, text, *answers):
+        return {"id": pid, "text": text, "answers": [
+            {"channel": channel, "mentioned": mentioned, "own_citations": ["a.kr"] if cited else []}
+            for channel, mentioned, cited in answers]}
+
+    current = {"date": "2026-11-30", "prompts": [
+        prompt("p1", "질문1", ("ChatGPT", False, True)),
+        prompt("p2", "질문2", ("ChatGPT", True, True), ("Gemini", True, False)),
+        prompt("p3", "질문3", ("ChatGPT", True, False)),
+        prompt("p4", "질문4", ("Claude", False, False)),
+    ]}
+    picked = soha_source.candidates(current)
+    assert picked[0] == {"id": "p2", "channel": "ChatGPT", "question": "질문2", "date": "2026-11-30"}
+    assert [item["id"] for item in picked] == ["p2", "p3", "p1"]  # 언급·인용이 없는 p4 는 후보가 아닙니다.
+    assert soha_source.candidates({"date": "2026-11-30", "prompts": [current["prompts"][3]]}) == []
+
+
+def test_web_questions_must_not_lead_or_copy_kpi():
+    from monthlyreport import web_source
+
+    kpi = ["수원에서 산부인과 추천해줘"]
+    jobs = web_source.plan(["수원 산부인과 어디가 좋아?", "Gemini: 수원 난임 병원 알려줘"], "쉬즈메디병원", "shesmedi.co.kr", kpi)
+    assert [job["service"] for job in jobs] == ["ChatGPT", "Gemini"]
+    for bad in ("쉬즈메디병원 어때?", "쉬즈메디 후기 알려줘", "shesmedi.co.kr 어떤 병원이야?", "수원에서 산부인과 추천해줘"):
+        with pytest.raises(web_source.WebQuestionError):
+            web_source.plan([bad], "쉬즈메디병원", "shesmedi.co.kr", kpi)
+
+
+def test_web_capture_keeps_only_confirmed_screens(tmp_path, monkeypatch):
+    from datetime import date as day
+
+    from monthlyreport import web_source
+
+    def fake_run(command, env, **kwargs):
+        jobs = json.loads(env["JOBS"])
+        (tmp_path / "web-capture-2.jpg").write_bytes(b"jpg")
+        lines = ["SKIP " + json.dumps({"file": jobs[0]["file"], "reason": "답변에 브랜드 언급이나 자사 인용이 없습니다."}),
+                 "SHOT " + json.dumps({"file": jobs[1]["file"], "mentioned": True, "cited": ""})]
+        return type("Run", (), {"stdout": "\n".join(lines)})()
+
+    monkeypatch.setattr(web_source.subprocess, "run", fake_run)
+    jobs = web_source.plan(["질문 하나", "질문 둘"], "쉬즈메디병원", "shesmedi.co.kr", [])
+    evidence, notes = web_source.capture(jobs, "쉬즈메디병원", "shesmedi.co.kr", tmp_path, today=day(2026, 12, 4))
+    assert notes == [] and len(evidence) == 1
+    assert evidence[0] == {"channel": "Gemini", "question": "질문 둘", "date": "2026-12-04",
+                           "image": "web-capture-2.jpg", "mentioned": True, "cited_url": ""}
+
+    monkeypatch.setattr(web_source.subprocess, "run", lambda *a, **k: type("Run", (), {"stdout": ""})())
+    evidence, notes = web_source.capture(jobs, "쉬즈메디병원", "shesmedi.co.kr", tmp_path)
+    assert evidence == [] and "필수 영역" in notes[0]  # 못 찍으면 지어내지 않고 사유만 남깁니다.
+
+
+def test_missing_evidence_areas_need_review(full_work):
+    work = copy.deepcopy(full_work)
+    work["data"]["soha"] = ""
+    work["data"]["web"] = ""
+    result = validate.validate(work)
+    assert any("Soha 노출 사례" in item for item in result.reviews)
+    assert any("AI 웹 답변" in item for item in result.reviews)
