@@ -90,3 +90,28 @@ def full_work() -> dict:
         "upcoming": "롱폼\t다음 달 긴 글\n숏폼\t다음 달 짧은 글",
     }
     return {"version": 1, "data": data, "assets": assets, "warnings": soha.warnings}
+
+
+@pytest.fixture
+def setup_work() -> dict:
+    """콘텐츠 발행 전(세팅 월) 양식의 작업 파일. 소하 출발선 수치는 있고 전월 값은 없습니다."""
+    import json as _json
+
+    from monthlyreport import tables
+
+    cards = tables.merge_setup(tables.setup_cards(_json.dumps([
+        {"title": "발행 채널 결정", "state": "완료", "items": ["발행 채널을 워드프레스로 확정하였습니다."]},
+        {"title": "워드프레스 개설", "state": "진행 중", "items": ["개발에 착수하였습니다.", "9월 둘째 주 완료 예정입니다."],
+         "docs": [["블로그 개발 가이드", "https://docs.google.com/document/d/abc123/edit"]]},
+    ])))
+    return {"version": 1, "assets": {}, "warnings": [], "data": {
+        "client": "샘플의원", "period": "2026-08", "mode": "setup", "startDate": "2026-08-12",
+        "achievement": "발행 채널을 확정했습니다.", "improvement": "워드프레스를 개설하고 있습니다.",
+        "next": "9월에 첫 콘텐츠를 발행합니다.", "plans": "첫 콘텐츠 발행\t엔티티와 롱폼을 발행합니다.\t",
+        "setupWork": _json.dumps(cards, ensure_ascii=False),
+        "planning": tables.serialize([["엔티티", "샘플의원 브랜드 소개", "작성중", "9월 8일"],
+                                      ["롱폼", "시술 회복 기간", "기획완료", ""]]),
+        "metrics": "질문 커버리지율\t\t10.8\t65개 질문 중 7개에서 노출\n브랜드 점유율\t\t12.4\t\n우리 사이트 인용률\t\t3.1\t",
+        "prompts": "샘플의원 어때?\t추천\t\t1\n시술 잘하는 곳\t추천\t\t0",
+        "sohaSource": "\t2026-08-31",
+    }}

@@ -178,6 +178,53 @@ const assert = require('assert');
   assert.match(await live().locator('#metrics').innerText(), /18\.4%/);
   assert.doesNotMatch(await studio.locator('aside').innerText(), /사람이 수정/);
 
+  // 콘텐츠 발행 전(세팅 월) 양식 — 고객용: 내용이 있는 카드만, 전월 비교 없이 출발선 수치
+  const setupPage = await open('setup.html');
+  assert.deepStrictEqual(await setupPage.locator('header nav a').allTextContents(), ['요약', '작업 내역', '콘텐츠 기획', 'AEO/GEO', '익월 계획']);
+  assert.match(await setupPage.locator('.setup-badge').innerText(), /콘텐츠 발행 전/);
+  assert.match(await setupPage.locator('#report-period').innerText(), /8월 12일\(착수\)/);
+  assert.deepStrictEqual(await setupPage.locator('.work h3').allTextContents(), ['발행 채널 결정', '워드프레스 개설']);
+  assert.strictEqual(await setupPage.locator('.work .docs a').getAttribute('href'), 'https://docs.google.com/document/d/abc123/edit');
+  assert.strictEqual(await setupPage.locator('.planner tbody tr').count(), 2);
+  assert.match(await setupPage.locator('#ai h2').innerText(), /출발선/);
+  assert.match(await setupPage.locator('#metrics').innerText(), /발행 전 기준/);
+  assert.doesNotMatch(await setupPage.locator('#metrics').innerText(), /전월/);
+  assert.match(await setupPage.locator('#cited').innerText(), /샘플의원 어때\?/);
+  assert.match(await setupPage.locator('#plan-title').innerText(), /^9월 계획$/);
+  assert.strictEqual(await setupPage.locator('[data-prose^="sw-"], [contenteditable], .upcoming-panel:visible, #traffic, #published').count(), 0);
+  assert.strictEqual(await full.locator('[data-setup], .work, .setup-badge').count(), 0);     // 정규 양식에는 흔적이 없다
+
+  // 초안: 카드의 줄을 고치고, 상태를 적고, 빈 카드를 넣어 채운다
+  const setupStudio = await open('setup-studio.html');
+  const inner = () => setupStudio.frames().find(item => item !== setupStudio.mainFrame());
+  assert.strictEqual(await inner().locator('.work').count(), 6);                              // 기본 카드는 모두 보인다
+  assert.strictEqual(await setupStudio.locator('aside .capture').count(), 0);                 // AI 웹 답변 캡처 칸은 없다
+  await inner().locator('[data-prose="sw-1-items"]').click();
+  await setupStudio.keyboard.type('핵심 페이지 5개를 진단하였습니다.');
+  await setupStudio.keyboard.press('Enter');
+  await setupStudio.keyboard.type('가이드를 전달하였습니다.');
+  await inner().locator('[data-prose="sw-1-state"]').click();
+  await setupStudio.keyboard.type('완료');
+  await inner().locator('[data-prose="sw-0-title"]').click();                                 // 포커스를 옮겨 기록을 닫는다
+  await setupStudio.locator('button', { hasText: '빈 카드 추가' }).click();
+  await setupStudio.waitForTimeout(600);
+  assert.strictEqual(await inner().locator('.work').count(), 7);
+  await inner().locator('[data-prose="sw-6-title"]').click();
+  await setupStudio.keyboard.type('킥오프 미팅');
+  await inner().locator('[data-prose="sw-6-items"]').click();
+  await setupStudio.keyboard.type('킥오프 미팅을 진행하였습니다.');
+  await inner().locator('[data-prose="sw-0-title"]').click();
+  await setupStudio.waitForTimeout(200);
+  assert.match(await setupStudio.locator('aside').innerText(), /작업 내역[\s\S]*처음 문안으로 되돌리기/);
+  const [setupSaved] = await Promise.all([setupStudio.waitForEvent('download'), setupStudio.locator('button', { hasText: '고객용 HTML 저장' }).click()]);
+  await setupSaved.saveAs(path.join(dir, 'setup-corrected.html'));
+  const setupClient = await open('setup-corrected.html');
+  assert.deepStrictEqual(await setupClient.locator('.work h3').allTextContents(), ['발행 채널 결정', '기본 테크니컬 SEO·GEO 진단', '워드프레스 개설', '킥오프 미팅']);
+  assert.deepStrictEqual(await setupClient.locator('.work').nth(1).locator('li').allTextContents(), ['핵심 페이지 5개를 진단하였습니다.', '가이드를 전달하였습니다.']);
+  assert.strictEqual(await setupClient.locator('.work').nth(1).locator('.state').innerText(), '완료');
+  const [setupDraft] = await Promise.all([setupStudio.waitForEvent('download'), setupStudio.locator('button', { hasText: '초안 저장' }).click()]);
+  await setupDraft.saveAs(path.join(dir, 'setup-corrected-studio.html'));
+
   assert.deepStrictEqual(problems, []);
   await browser.close();
   console.log('OK');

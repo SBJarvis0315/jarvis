@@ -11,6 +11,9 @@ from typing import Any
 
 from . import tables
 
+TITLES = ("이번 달 성과", "개선할 부분", "다음 달에 할 일")
+#: 콘텐츠 발행 전 양식의 요약 세 칸
+SETUP_TITLES = ("이번 달 완료한 작업", "진행 중인 작업", "다음 달에 할 일")
 HOSPITAL = re.compile(r"병원|의원|클리닉|치과|한의원|외과|내과|안과|피부과")
 
 
@@ -54,9 +57,10 @@ def build(data: dict[str, str]) -> dict[str, Any]:
     year, month = tables.split_period(data["period"])
     rows = {field: tables.parse(field, data.get(field, "")) for field in tables.COLUMNS}
 
+    setup = data.get("mode") == tables.SETUP
     summary = [
         [title, data.get(field, "").strip(), field]
-        for title, field in (("이번 달 성과", "achievement"), ("개선할 부분", "improvement"), ("다음 달에 할 일", "next"))
+        for title, field in zip(SETUP_TITLES if setup else TITLES, tables.PROSE_FIELDS, strict=True)
         if data.get(field, "").strip()
     ]
     plans = [
@@ -117,6 +121,13 @@ def build(data: dict[str, str]) -> dict[str, Any]:
         "analytics": ({"rows": rows["ga"], "channels": rows["gaChannels"], "note": data.get("gaNote", "").strip()}
                       if rows["ga"] or rows["gaChannels"] else None),
         "terms": terms(data["client"], data.get("industry", "")),
+        # 콘텐츠 발행 전 양식일 때만: 착수일, 작업 내역 카드, 기획·제작 현황, 지금 노출되고 있는 질문
+        "setup": {
+            "startDate": data.get("startDate", ""),
+            "work": tables.setup_cards(data.get("setupWork", "")),
+            "planning": [[*row, "", "", ""][:4] for row in rows["planning"]],
+            "cited": [row[0] for row in rows["prompts"] if row[3] == "1"],
+        } if setup else None,
     }
 
     published: dict[str, list[list[Any]]] = {"long": [], "short": [], "naver": []}

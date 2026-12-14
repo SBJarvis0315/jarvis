@@ -52,6 +52,9 @@ def main(argv: list[str] | None = None) -> int:
         sub = commands.add_parser(name)
         sub.add_argument("client")
         sub.add_argument("period")
+        if name == "notion":
+            sub.add_argument("--form", choices=("auto", "setup", "regular"), default="auto",
+                             help="양식. auto: 누적 발행 0건이면 콘텐츠 발행 전 양식 / setup·regular: 요청 메모로 정한 경우")
     for name in ("soha", "google", "web", "prose"):
         sub = commands.add_parser(name)
         sub.add_argument("client")
@@ -115,10 +118,15 @@ def main(argv: list[str] | None = None) -> int:
             from . import notion_source
 
             tables.split_period(args.period)
-            source = notion_source.collect(notion_source.client(), args.client, args.period)
+            source = notion_source.collect(notion_source.client(), args.client, args.period, args.form)
             path = workspace.save_source(source["client"], args.period, "notion", source)
-            print(json.dumps({"saved": str(path), "published": source["counts"]["published"],
+            setup = source["data"].get("mode") == tables.SETUP
+            print(json.dumps({"saved": str(path), "form": "콘텐츠 발행 전" if setup else "정규",
+                              "published": source["counts"]["published"],
+                              "published_ever": source["counts"]["published_ever"],
                               "upcoming": source["counts"]["upcoming"], "captures": len(source["assets"]),
+                              **({"start": source["data"].get("startDate", ""), "planning": source["counts"]["planning"],
+                                  "timeline": source["timeline"]} if setup else {}),
                               "warnings": source["warnings"]}, ensure_ascii=False, indent=1))
             return 0
         if args.command == "soha" and args.source is None:

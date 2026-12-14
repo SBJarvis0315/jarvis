@@ -94,9 +94,11 @@ def convert(kind: str, raw: dict[str, Any], client: str, period: str, base: Path
     if kind == "prose":
         for name in tables.PROSE_FIELDS:
             data[name] = tables.clean_cell(raw.get(name, ""))
+        if raw.get("setupWork"):  # 콘텐츠 발행 전 양식의 작업 내역 카드(초안)
+            data["setupWork"] = json.dumps(tables.setup_cards(json.dumps(raw["setupWork"])), ensure_ascii=False)
         data["plans"] = tables.serialize([list(row)[:3] for row in raw.get("plans", [])])
         # 담당자가 고친 문구라도 이번 요청이 고쳐 달라고 한 칸은 새 문안으로 바꿉니다.
-        forced = [name for name in raw.get("force", []) if name in (*tables.PROSE_FIELDS, "plans")]
+        forced = [name for name in raw.get("force", []) if name in (*tables.PROSE_FIELDS, "plans", "setupWork")]
         return {"data": data, "assets": {}, "warnings": [], "force": forced}
     elif kind == "soha":
         domain = settings.get("domain") or raw.get("expected_domain") or ""
@@ -163,11 +165,19 @@ def assemble(client: str, period: str) -> tuple[dict[str, Any], Path]:
         forced += source.get("force", [])
     if not found:
         raise ValueError(f"{home} 에 수집한 소스가 없습니다.")
+    setup = data.get("mode") == tables.SETUP
+    if setup:  # 작업 내역: 기본 카드 위에 문안 단계가 써 온 카드를 얹습니다.
+        data["setupWork"] = json.dumps(tables.merge_setup(tables.setup_cards(data.get("setupWork", ""))), ensure_ascii=False)
+    else:
+        for name in ("setupWork", "planning"):
+            data.pop(name, None)
     for name in ("soha", "google"):
+        if setup and name == "google":
+            continue  # 발행 전 양식에는 검색·유입 영역이 없습니다.
         if name not in found and settings.get(name, "auto") != "none":
             warnings.append(f"{'Soha' if name == 'soha' else 'Google'}: 아직 수집하지 않았습니다.")
 
-    draft = {name: data.get(name, "") for name in (*tables.PROSE_FIELDS, "plans")}
+    draft = {name: data.get(name, "") for name in (*tables.PROSE_FIELDS, "plans", *(["setupWork"] if setup else []))}
     previous = home / "work.json"
     if previous.exists():  # 사람이 고친 문구는 다시 합쳐도 남깁니다.
         old = json.loads(previous.read_text(encoding="utf-8"))

@@ -39,7 +39,7 @@ def client_html(work: dict[str, Any]) -> str:
     html = _read("template.html").replace(
         MARKER, f'<script type="module">\n{script}\n{_read("renderer.js")}\n</script>'
     )
-    found = validate.leaks(html)
+    found = validate.leaks(html, tables.doc_urls(work["data"].get("setupWork", "")))
     if found:
         raise ValueError("고객용 HTML에 내부 정보가 남아 있습니다: " + " / ".join(found))
     return html
@@ -65,6 +65,8 @@ def studio_html(work: dict[str, Any]) -> str:
         "planKinds": list(tables.PLAN_KINDS),
         "contentTypes": list(tables.CONTENT_TYPES),
         "leakPatterns": [list(item) for item in validate.LEAK_PATTERNS],
+        "docHosts": list(tables.DOC_HOSTS),
+        "setupAllowed": list(validate.SETUP_ALLOWED),
         "editable": {"fields": workspace_fields(), "columns": {"1": "전월", "2": "당월", "3": "설명"}},
     }
     return _read("studio.html").replace("/*PAYLOAD*/", safe_json(payload))

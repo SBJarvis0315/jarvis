@@ -32,10 +32,11 @@ COLUMNS: dict[str, tuple[int, int]] = {
     "published": (3, 5),
     "upcoming": (2, 2),
     "upcomingPlan": (3, 3),
+    "planning": (2, 4),
 }
 
 #: 끝 열이 비어도 되는 표 → 꼭 있어야 하는 앞쪽 열 수
-REQUIRED: dict[str, int] = {"search": 3, "ga": 3, "gaChannels": 3, "prompts": 2, "plans": 1, "upcomingPlan": 1}
+REQUIRED: dict[str, int] = {"search": 3, "ga": 3, "gaChannels": 3, "prompts": 2, "plans": 1, "upcomingPlan": 1, "planning": 2}
 
 PROSE_FIELDS = ("achievement", "improvement", "next")
 NOTE_FIELDS = ("searchNote", "gaNote")
@@ -52,6 +53,69 @@ UNPLANNED_NOTE = "로드맵의 주력 분야와 아직 노출되지 않은 주�
 UNLISTED_NOTE = "세부 주제는 확정되는 대로 공유드리겠습니다."
 
 EMPTY = ("", "—")
+
+#: 콘텐츠 발행 전(세팅 월) 양식 — data["mode"] 값
+SETUP = "setup"
+#: 작업 내역 기본 카드(제목, 설명). 줄이 하나도 없는 카드는 고객용에 나오지 않습니다.
+SETUP_CARDS = (
+    ("발행 채널 결정",
+     "콘텐츠가 쌓일 공간과 주소 구조를 정하는 단계입니다. 구조에 따라 성과가 귀사 도메인에 누적되는 방식이 달라집니다."),
+    ("기본 테크니컬 SEO·GEO 진단",
+     "콘텐츠를 발행하기 전에, 현재 웹사이트가 검색엔진과 AI에게 ‘잘 읽히는 상태’인지 먼저 진단합니다."),
+    ("콘텐츠 업로드 환경 구축",
+     "진단 결과를 실제 페이지에 반영해, 콘텐츠를 올렸을 때 제대로 노출되는 환경을 완성하는 단계입니다."),
+    ("워드프레스 개설", "귀사 콘텐츠를 도메인 자산으로 누적하기 위한 별도 발행 공간을 구축합니다."),
+    ("인블로그 개설", "인블로그를 발행 채널로 쓰는 경우입니다. 귀사 도메인에 연결하는 구조를 설계합니다."),
+    ("개발사 협조 / 권한 확보", "태그 적용이나 스키마 코드 삽입에 기존 개발사의 협조가 필요한 경우 진행합니다."),
+)
+#: 참고 자료로 고객에게 보여도 되는 문서 주소(기획 매니저가 직접 넣은 것만)
+DOC_HOSTS = ("docs.google.com", "drive.google.com")
+
+
+def setup_cards(text: str) -> list[dict[str, object]]:
+    """작업 내역 카드 목록. 깨진 값은 빈 목록입니다(검사가 따로 알립니다)."""
+    import json
+
+    try:
+        raw = json.loads(text) if text and text.strip() else []
+    except ValueError:
+        return []
+    cards = []
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        docs = [[clean_cell(d[0]), clean_cell(d[1])] for d in item.get("docs") or []
+                if isinstance(d, (list, tuple)) and len(d) >= 2]
+        cards.append({"title": clean_cell(item.get("title")), "state": clean_cell(item.get("state")),
+                      "why": clean_cell(item.get("why")),
+                      "items": [clean_cell(line) for line in item.get("items") or [] if clean_cell(line)],
+                      "docs": [d for d in docs if d[0] or d[1]]})
+    return cards
+
+
+def merge_setup(provided: list[dict[str, object]]) -> list[dict[str, object]]:
+    """기본 카드 위에 써 온 카드를 얹습니다. 제목이 같으면 그 카드를 바꾸고, 없던 제목은 뒤에 붙입니다."""
+    def squash(text: object) -> str:
+        return re.sub(r"[\s·/]+", "", str(text))
+
+    cards = [{"title": title, "state": "", "why": why, "items": [], "docs": []} for title, why in SETUP_CARDS]
+    for card in provided:
+        if not card["title"]:
+            continue
+        at = next((i for i, base in enumerate(cards) if squash(base["title"]) == squash(card["title"])), None)
+        if at is None:
+            cards.append(card)
+        else:
+            cards[at] = {**card, "why": card["why"] or cards[at]["why"]}
+    return cards
+
+
+def doc_urls(text: str) -> list[str]:
+    """작업 내역의 참고 자료 중 고객에게 보여도 되는 문서 주소."""
+    from urllib.parse import urlsplit
+
+    return [str(d[1]) for card in setup_cards(text) for d in card["docs"]
+            if (urlsplit(str(d[1])).hostname or "") in DOC_HOSTS]
 
 
 def clean_cell(value: object) -> str:

@@ -6,7 +6,7 @@ import json
 import pytest
 
 from conftest import OWN, analysis
-from monthlyreport import googlemath, model, notion_source, render, sohamath, tables, validate, workspace
+from monthlyreport import googlemath, model, notion_source, render, requests_queue, sohamath, tables, validate, workspace
 from monthlyreport.notion_source import work_month
 
 
@@ -679,3 +679,137 @@ def test_dash_in_rank_column_means_no_rank():
         assert notion_source.no_rank(text) == ""
     for text in ("3위", "SERP 2 페이지", "1-3위"):
         assert notion_source.no_rank(text) == text
+
+
+# ── 콘텐츠 발행 전(세팅 월) 양식 ──
+def _prop(kind, value):
+    if kind in ("title", "rich_text"):
+        return {"type": kind, kind: [{"plain_text": value}] if value else []}
+    if kind in ("select", "status"):
+        return {"type": kind, kind: {"name": value} if value else None}
+    return {"type": "date", "date": {"start": value} if value else None}
+
+
+class _FakeNotion:
+    """프로젝트 하나, 콘텐츠·피드백 플래너와 타임라인이 있는 가짜 노션."""
+
+    def __init__(self, content, start="2026-08-12", tier="일반"):
+        self.content, self.start, self.tier = content, start, tier
+
+    def rows(self, source):
+        if source == notion_source.PROJECTS:
+            return [{"id": "proj", "properties": {
+                "프로젝트 이름": _prop("title", "샘플의원"), "상태": _prop("status", "진행 중"),
+                "시작일": _prop("date", self.start), "고객사 유형": _prop("select", self.tier)}}]
+        if source == "content-ds":
+            return [{"id": f"c{i}", "properties": {
+                "제목": _prop("title", title), "유형": _prop("select", kind), "진행 상황": _prop("status", status),
+                "작업년월": _prop("rich_text", month), "발행 예정일": _prop("date", due),
+                "URL": {"type": "url", "url": "https://example.kr/a/" if status == "발행완료" else None},
+            }} for i, (kind, title, status, month, due) in enumerate(self.content)]
+        if source == "timeline-ds":
+            return [{"id": "t1", "properties": {"이름": _prop("title", "5. 소하 AI 대시보드 세팅"),
+                                               "상태": _prop("status", "완료"), "날짜": _prop("date", "2026-08-20")}},
+                    {"id": "t2", "properties": {"이름": _prop("title", "13. 콘텐츠 기획"), "상태": _prop("status", "시작 전")}}]
+        return []
+
+    def children(self, block):
+        if block == "proj":
+            return [{"id": key, "type": "child_database", "child_database": {"title": title}}
+                    for key, title in (("content", "샘플의원 콘텐츠 플래너"), ("feedback", "샘플의원 피드백 플래너"),
+                                       ("timeline", "샘플의원 타임라인"))]
+        if block == "t1":
+            return [{"type": "paragraph", "paragraph": {"rich_text": [{"plain_text": "소하 질문 65개 등록"}]}}]
+        return []
+
+    def call(self, method, path, **kwargs):
+        if path.startswith("/databases/"):
+            return {"data_sources": [{"id": path.rsplit("/", 1)[1] + "-ds"}]}
+        return {"properties": self.rows(notion_source.PROJECTS)[0]["properties"]}
+
+
+def test_setup_form_is_chosen_while_nothing_has_been_published():
+    planned = [("엔티티", "브랜드 소개", "작성중", "2026.09", "2026-09-08"), ("롱폼", "회복 기간", "기획완료", "2026.09", ""),
+               ("롱폼", "접은 주제", "취소", "2026.09", "")]
+    source = notion_source.collect(_FakeNotion(planned), "샘플의원", "2026-08")
+    assert source["data"]["mode"] == tables.SETUP and source["data"]["startDate"] == "2026-08-12"
+    assert tables.parse("planning", source["data"]["planning"]) == [["엔티티", "브랜드 소개", "작성중", "9월 8일"],
+                                                                    ["롱폼", "회복 기간", "기획완료", ""]]
+    assert source["timeline"] == [{"name": "5. 소하 AI 대시보드 세팅", "status": "완료", "date": "2026-08-20",
+                                   "notes": ["소하 질문 65개 등록"]}]
+    assert any(note.startswith("양식:") for note in source["warnings"])
+    assert not any("발행 목록에서 뺐습니다" in note for note in source["warnings"])
+    # 한 건이라도 발행됐으면(전월 포함 누적) 정규 양식입니다. 그 뒤 한 달을 쉬어도 발행 전 양식으로 돌아가지 않습니다.
+    done = [*planned, ("롱폼", "첫 글", "발행완료", "2026.09", "2026-09-10")]
+    assert notion_source.collect(_FakeNotion(done), "샘플의원", "2026-10")["data"]["mode"] == ""
+    # 9월에 발행한 글은 8월 리포트와 무관합니다.
+    assert notion_source.collect(_FakeNotion(done), "샘플의원", "2026-08")["data"]["mode"] == tables.SETUP
+    # 요청 메모로 양식을 정한 경우
+    assert notion_source.collect(_FakeNotion(planned), "샘플의원", "2026-08", "regular")["data"]["mode"] == ""
+    assert notion_source.collect(_FakeNotion(done), "샘플의원", "2026-10", "setup")["data"]["mode"] == tables.SETUP
+
+
+def test_monthly_enqueue_skips_low_tier_setup_months_and_months_before_start():
+    def project(fake):
+        return fake.rows(notion_source.PROJECTS)[0]
+
+    planned = [("롱폼", "회복 기간", "기획완료", "2026.09", "")]
+    low = _FakeNotion(planned, tier="저단가")
+    assert "저단가" in requests_queue._omit(low, project(low), "2026-08", "2026-08-31")
+    normal = _FakeNotion(planned)
+    assert requests_queue._omit(normal, project(normal), "2026-08", "2026-08-31") == ""
+    assert "시작일" in requests_queue._omit(normal, project(normal), "2026-07", "2026-07-31")
+    live = _FakeNotion([("롱폼", "첫 글", "발행완료", "2026.08", "")], tier="저단가")
+    assert requests_queue._omit(live, project(live), "2026-08", "2026-08-31") == ""
+
+
+def test_setup_report_shows_only_filled_cards_and_allows_shared_documents(setup_work):
+    result = validate.validate(setup_work)
+    assert not result.fails
+    assert not any("AI 웹 답변" in item or "Soha 노출 사례" in item for item in result.reviews)
+    bindings = model.build(setup_work["data"])
+    assert [title for title, *_ in bindings["report"]["summary"]] == ["이번 달 완료한 작업", "진행 중인 작업", "다음 달에 할 일"]
+    assert bindings["report"]["setup"]["cited"] == ["샘플의원 어때?"]
+    assert len(bindings["report"]["setup"]["work"]) == len(tables.SETUP_CARDS)
+    html = render.client_html(setup_work)   # 기획 매니저가 넣은 구글 문서 주소는 그 주소만 허용됩니다
+    assert "docs.google.com/document/d/abc123/edit" in html
+    cards = json.loads(setup_work["data"]["setupWork"])
+    cards[0]["docs"] = [["내부 페이지", "https://www.notion.so/internal-page"]]
+    leaking = {**setup_work, "data": {**setup_work["data"], "setupWork": json.dumps(cards, ensure_ascii=False)}}
+    with pytest.raises(ValueError, match="노션 내부 주소"):
+        render.client_html(leaking)
+    # 자료가 하나도 없어도(소하 세팅 전) 초안은 만들어지고, 비어 있다는 것만 알립니다.
+    empty = {"version": 1, "assets": {}, "warnings": [], "data": {
+        "client": "샘플의원", "period": "2026-08", "mode": "setup",
+        "setupWork": json.dumps(tables.merge_setup([]), ensure_ascii=False)}}
+    verdict = validate.validate(empty)
+    assert not verdict.fails and any("작업 내역이 비어" in item for item in verdict.reviews)
+    assert "발행 전" in render.studio_html(empty)
+    # 정규 양식에는 발행 전 양식의 흔적이 없습니다.
+    assert model.build({**setup_work["data"], "mode": ""})["report"]["setup"] is None
+
+
+def test_setup_cards_edited_by_a_person_survive_regeneration(tmp_path, monkeypatch):
+    monkeypatch.setattr(workspace, "WORK", tmp_path)
+    monkeypatch.setattr(workspace, "profile", lambda client: {})
+    name, period = "샘플의원", "2026-08"
+    workspace.save_source(name, period, "notion", {
+        "data": {"mode": "setup", "startDate": "2026-08-12", "planning": "롱폼\t회복 기간"}})
+    prose = workspace.convert("prose", {"achievement": "채널을 확정했습니다.", "setupWork": [
+        {"title": "발행 채널 결정", "state": "완료", "items": ["워드프레스로 확정하였습니다."]},
+        {"title": "킥오프 미팅", "state": "완료", "items": ["킥오프 미팅을 진행하였습니다."]}]}, name, period)
+    workspace.save_source(name, period, "prose", prose)
+    work, _ = workspace.assemble(name, period)
+    cards = tables.setup_cards(work["data"]["setupWork"])
+    assert [card["title"] for card in cards] == [*(title for title, _ in tables.SETUP_CARDS), "킥오프 미팅"]
+    assert cards[0]["items"] == ["워드프레스로 확정하였습니다."] and cards[0]["why"]  # 기본 설명은 남습니다
+    assert not any(note.startswith("Google:") for note in work["warnings"])            # 검색·유입 영역이 없는 양식
+    cards[3]["items"] = ["개발에 착수하였습니다."]                                       # 기획 매니저가 직접 적은 줄
+    work["data"]["setupWork"] = json.dumps(cards, ensure_ascii=False)
+    workspace.adopt(work)
+    again, _ = workspace.assemble(name, period)
+    assert tables.setup_cards(again["data"]["setupWork"])[3]["items"] == ["개발에 착수하였습니다."]
+    # 정규 양식으로 바뀌면 작업 내역은 빠집니다.
+    workspace.save_source(name, period, "notion", {"data": {"mode": "", "published": "롱폼\t첫 글\thttps://example.kr/a/"}})
+    regular, _ = workspace.assemble(name, period)
+    assert "setupWork" not in regular["data"] and "planning" not in regular["data"]

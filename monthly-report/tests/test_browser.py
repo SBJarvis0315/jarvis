@@ -19,7 +19,10 @@ def _has_playwright() -> bool:
 
 
 @pytest.mark.skipif(not _has_playwright(), reason="node 와 playwright 가 필요합니다")
-def test_reports_in_a_real_browser(full_work, tmp_path):
+def test_reports_in_a_real_browser(full_work, setup_work, tmp_path):
+    # 콘텐츠 발행 전(세팅 월) 양식
+    (tmp_path / "setup.html").write_text(render.client_html(setup_work), encoding="utf-8")
+    (tmp_path / "setup-studio.html").write_text(render.studio_html(setup_work), encoding="utf-8")
     # 네이버를 발행하는 고객사: 발행 글이 있고, 다음 달 네이버는 기획 전이라 고정 건수와 안내 문구만 있습니다.
     full_work["data"]["published"] += "\n네이버\t네이버 글\thttps://blog.naver.com/example/1\t블로그탭 3위"
     full_work["data"]["upcomingPlan"] = f"롱폼\t8\t나머지 7건은 {tables.UNPLANNED_NOTE}\n네이버\t4\t{tables.UNPLANNED_NOTE}"
@@ -44,6 +47,12 @@ def test_reports_in_a_real_browser(full_work, tmp_path):
     run = subprocess.run([NODE, str(Path(__file__).with_name("browser_check.js")), str(tmp_path)],
                          capture_output=True, text=True, timeout=180)
     assert run.returncode == 0, run.stdout + run.stderr
+
+    # 발행 전 양식: 기획 매니저가 고친 줄과 새로 넣은 카드가 초안에 남습니다.
+    edited = tables.setup_cards(render.load_work(tmp_path / "setup-corrected-studio.html")["data"]["setupWork"])
+    assert edited[1]["items"] == ["핵심 페이지 5개를 진단하였습니다.", "가이드를 전달하였습니다."]
+    assert edited[1]["state"] == "완료"
+    assert edited[-1]["title"] == "킥오프 미팅" and edited[-1]["items"] == ["킥오프 미팅을 진행하였습니다."]
 
     # 고친 편집본을 다시 올리면 사람이 고친 수치와 기록이 남습니다.
     work = render.load_work(tmp_path / "corrected-studio.html")

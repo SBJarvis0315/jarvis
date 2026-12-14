@@ -44,8 +44,14 @@ const P = JSON.parse(document.getElementById('payload').textContent);
 const work = P.work;
 const data = work.data;
 work.draft ??= {};
-const PROSE = [['achievement', '이번 달 성과'], ['improvement', '개선할 부분'], ['next', '다음 달에 할 일'], ['plans', '개선 계획']];
+// 콘텐츠 발행 전(세팅 월) 양식: 요약 칸 이름이 다르고, 작업 내역 카드를 줄 단위로 고칩니다.
+const SETUP = data.mode === 'setup';
+const PROSE = SETUP
+  ? [['achievement', '이번 달 완료한 작업'], ['improvement', '진행 중인 작업'], ['next', '다음 달에 할 일'], ['plans', '다음 달 계획']]
+  : [['achievement', '이번 달 성과'], ['improvement', '개선할 부분'], ['next', '다음 달에 할 일'], ['plans', '개선 계획']];
 for (const [field] of PROSE) work.draft[field] ??= data[field] ?? '';
+if (SETUP) { data.setupWork ??= '[]'; work.draft.setupWork ??= data.setupWork; }
+const REVERTABLE = SETUP ? [...PROSE, ['setupWork', '작업 내역']] : PROSE;
 data.remarks ??= '';
 const history = [];
 work.overrides ??= [];
@@ -67,8 +73,9 @@ function planRows() {
 }
 function bindings(editing) {
   const result = JSON.parse(JSON.stringify(P.bindings));
-  result.report.summary = [['이번 달 성과', 'achievement'], ['개선할 부분', 'improvement'], ['다음 달에 할 일', 'next']]
-    .map(([title, field]) => [title, (data[field] ?? '').trim(), field]).filter(item => editing || item[1]);
+  result.report.summary = PROSE.slice(0, 3)
+    .map(([field, title]) => [title, (data[field] ?? '').trim(), field]).filter(item => editing || item[1]);
+  if (result.report.setup) result.report.setup.work = setupCards();
   result.report.plans = planRows().map(row => row.map(cell => cell.trim())).filter(row => row.some(Boolean));
   if (editing) result.report.plans.push(['', '', '']);
   result.report.remarks = (data.remarks ?? '').trim();
@@ -104,7 +111,8 @@ function inlineEditing(startY) {
     setTimeout(() => { ticking = false; parent.postMessage({ kind: 'leadgen-scroll', y: scrollY }, '*'); }, 150);
   }, { passive: true });
   const style = document.createElement('style');
-  style.textContent = '[data-prose]{min-height:1.5em;outline:1px dashed #a7bad8;outline-offset:2px;border-radius:3px;white-space:pre-wrap;cursor:text}[data-prose]:focus{outline:2px solid #2554a2}[data-prose]:empty::before{content:"눌러서 입력";color:#61728a;font-weight:400}#remarks:empty::before{content:"고객사에 따로 전할 내용이 있을 때만 적습니다. 비워 두면 고객용 리포트에 이 칸이 나오지 않습니다."}[data-prose^="up-count"]{display:inline-block;min-width:1.6em;text-align:center}[data-prose^="up-count"]:empty::before{content:"건수"}[data-prose^="up-titles"]{margin:8px 0;line-height:1.9}[data-prose^="up-titles"]:empty::before{content:"글 제목을 한 줄에 하나씩 적습니다(기획 전이면 비워 둠)"}[data-prose^="up-note"]:empty::before{content:"안내 문구(필요 없으면 비워 둠)"}[data-num]{outline:1px dashed #c9a25a;outline-offset:2px;border-radius:3px;cursor:text;min-width:1.2em;display:inline-block}[data-num]:focus{outline:2px solid #b7791f;background:#fff8e6}.edit-only{opacity:.85}@media print{[data-prose],[data-num]{outline:0!important}.edit-only,#remarks-panel:has(#remarks:empty){display:none!important}[data-prose]:empty::before{content:none}.plan-list article:has(h3:empty):has(p:empty){display:none}.upcoming-kind:has([data-prose^="up-count"]:empty):not(:has([data-prose^="up-titles"]:not(:empty))):not(:has([data-prose^="up-note"]:not(:empty))){display:none}}';
+  style.textContent = '[data-prose]{min-height:1.5em;outline:1px dashed #a7bad8;outline-offset:2px;border-radius:3px;white-space:pre-wrap;cursor:text}[data-prose]:focus{outline:2px solid #2554a2}[data-prose]:empty::before{content:"눌러서 입력";color:#61728a;font-weight:400}#remarks:empty::before{content:"고객사에 따로 전할 내용이 있을 때만 적습니다. 비워 두면 고객용 리포트에 이 칸이 나오지 않습니다."}[data-prose^="up-count"]{display:inline-block;min-width:1.6em;text-align:center}[data-prose^="up-count"]:empty::before{content:"건수"}[data-prose^="up-titles"]{margin:8px 0;line-height:1.9}[data-prose^="up-titles"]:empty::before{content:"글 제목을 한 줄에 하나씩 적습니다(기획 전이면 비워 둠)"}[data-prose^="up-note"]:empty::before{content:"안내 문구(필요 없으면 비워 둠)"}[data-num]{outline:1px dashed #c9a25a;outline-offset:2px;border-radius:3px;cursor:text;min-width:1.2em;display:inline-block}[data-num]:focus{outline:2px solid #b7791f;background:#fff8e6}.edit-only{opacity:.85}@media print{[data-prose],[data-num]{outline:0!important}.edit-only,#remarks-panel:has(#remarks:empty){display:none!important}[data-prose]:empty::before{content:none}.plan-list article:has(h3:empty):has(p:empty){display:none}.upcoming-kind:has([data-prose^="up-count"]:empty):not(:has([data-prose^="up-titles"]:not(:empty))):not(:has([data-prose^="up-note"]:not(:empty))){display:none}}'
+    + '[data-prose^="sw-"][data-prose$="-title"]:empty::before{content:"작업 제목"}[data-prose^="sw-"][data-prose$="-state"]{min-width:3.2em;text-align:center}[data-prose^="sw-"][data-prose$="-state"]:empty::before{content:"상태"}[data-prose^="sw-"][data-prose$="-why"]:empty::before{content:"이 작업이 무엇인지 한 줄 설명(비워도 됩니다)"}[data-prose^="sw-"][data-prose$="-items"]{line-height:1.9;margin:8px 0}[data-prose^="sw-"][data-prose$="-items"]:empty::before{content:"이번 달 진행한 내용을 한 줄에 하나씩 적습니다. 비워 두면 이 카드는 고객용 리포트에 나오지 않습니다."}[data-prose^="sw-"][data-prose$="-docs"]{margin-top:6px}[data-prose^="sw-"][data-prose$="-docs"]:empty::before{content:"자료 이름 | https://주소 (한 줄에 하나, 없으면 비워 둠)"}.work:has([data-prose$="-items"]:empty){opacity:.72}';
   document.head.append(style);
   const nodes = new Map();
   for (const node of document.querySelectorAll('[data-prose]')) {
@@ -184,7 +192,51 @@ function setUpcoming(part, kind, text) {
   work.manualUpcoming = true;  // 사람이 고친 발행 예정은 다시 생성해도 그대로 둡니다.
 }
 
+// ── 작업 내역 카드(발행 전 양식): 제목·상태·설명·내용(한 줄에 하나)·참고 자료(이름 | 주소)
+const SW = /^sw-(\d+)-(title|state|why|items|docs)$/;
+function setupCards() {
+  let cards = [];
+  try { cards = JSON.parse(data.setupWork || '[]'); } catch { cards = []; }
+  return (Array.isArray(cards) ? cards : []).filter(card => card && typeof card === 'object').map(card => ({
+    title: String(card.title ?? ''), state: String(card.state ?? ''), why: String(card.why ?? ''),
+    items: (Array.isArray(card.items) ? card.items : []).map(String),
+    docs: (Array.isArray(card.docs) ? card.docs : []).filter(Array.isArray).map(doc => [String(doc[0] ?? ''), String(doc[1] ?? '')]),
+  }));
+}
+const oneLine = text => text.replace(/[\r\n\t]+/g, ' ').trim();
+function docLine(line) {
+  const pair = /^(.*?)\s*[|｜]\s*(https?:\/\/\S+)$/.exec(line);
+  if (pair) return [pair[1].trim() || pair[2], pair[2]];
+  return /^https?:\/\/\S+$/.test(line) ? [line, line] : [line, ''];
+}
+function getSetup(index, part) {
+  const card = setupCards()[index];
+  if (!card) return '';
+  if (part === 'items') return card.items.join('\n');
+  if (part === 'docs') return card.docs.map(([label, url]) => url ? `${label} | ${url}` : label).join('\n');
+  return card[part];
+}
+function setSetup(index, part, text) {
+  const cards = setupCards();
+  if (!cards[index]) return;
+  const lines = text.split(/\r?\n/).map(oneLine).filter(Boolean);
+  cards[index][part] = part === 'items' ? lines : part === 'docs' ? lines.map(docLine) : oneLine(text);
+  data.setupWork = JSON.stringify(cards);
+}
+function addSetupCard() {
+  history.push({ field: 'setupWork', before: data.setupWork ?? '[]', whole: true });
+  data.setupWork = JSON.stringify([...setupCards(), { title: '', state: '', why: '', items: [], docs: [] }]);
+  frame.srcdoc = reportHtml(true);
+  refreshSide();
+  notify('작업 내역 맨 아래에 빈 카드를 넣었습니다.');
+}
+function docUrls() {
+  return setupCards().flatMap(card => card.docs.map(doc => doc[1])).filter(url => { try { return (P.docHosts ?? []).includes(new URL(url).hostname); } catch { return false; } });
+}
+
 function getProse(field) {
+  const sw = SW.exec(field);
+  if (sw) return getSetup(Number(sw[1]), sw[2]);
   const up = UP.exec(field);
   if (up) return getUpcoming(up[1], up[2]);
   const plan = /^plan-(\d+)-([0-2])$/.exec(field);
@@ -192,6 +244,8 @@ function getProse(field) {
   return planRows()[Number(plan[1])]?.[Number(plan[2])] ?? '';
 }
 function setProse(field, text) {
+  const sw = SW.exec(field);
+  if (sw) { setSetup(Number(sw[1]), sw[2], text); return; }
   const up = UP.exec(field);
   if (up) { setUpcoming(up[1], up[2], text); return; }
   const plan = /^plan-(\d+)-([0-2])$/.exec(field);
@@ -204,8 +258,11 @@ function setProse(field, text) {
 }
 function fieldLabel(field) {
   const plan = /^plan-(\d+)-([0-2])$/.exec(field);
-  if (plan) return `개선 계획 ${Number(plan[1]) + 1}의 ${['제목', '실행 내용', '확인할 지표'][plan[2]]}`;
+  if (plan) return `${PROSE[3][1]} ${Number(plan[1]) + 1}의 ${['제목', '실행 내용', '확인할 지표'][plan[2]]}`;
   if (field === 'remarks') return '특이사항';
+  if (field === 'setupWork') return '작업 내역';
+  const sw = SW.exec(field);
+  if (sw) return `작업 내역 ${Number(sw[1]) + 1}번 카드의 ${{ title: '제목', state: '상태', why: '설명', items: '내용', docs: '참고 자료' }[sw[2]]}`;
   const up = UP.exec(field);
   if (up) return `발행 예정 ${up[2]}의 ${{ count: '건수', titles: '글 목록', note: '안내 문구' }[up[1]]}`;
   return PROSE.find(([name]) => name === field)?.[1] ?? field;
@@ -233,8 +290,19 @@ function liveChecks() {
     const numbers = unknownNumbers(text);
     if (numbers.length) out.push(`‘${label}’에 자료에서 확인되지 않는 숫자가 있습니다: ${numbers.join(', ')}`);
   }
-  if (!planRows().some(row => row.some(cell => cell.trim()))) out.push('개선 계획이 비어 있습니다.');
-  if ((data.metrics ?? '').trim() && !webRows().length && !P.review.reviews.some(item => /AI 웹 답변/.test(item)))
+  if (!planRows().some(row => row.some(cell => cell.trim()))) out.push(`${PROSE[3][1]}이 비어 있습니다.`);
+  if (SETUP) {
+    const cards = setupCards();
+    if (!cards.some(card => card.title && card.items.length)) out.push('작업 내역이 비어 있습니다. 이번 달에 진행한 작업을 카드마다 적어 주세요.');
+    for (const card of cards.filter(item => item.items.length)) {
+      if (!card.title) out.push('작업 내역에 제목이 없는 카드가 있어 고객용에는 나오지 않습니다.');
+      const body = [card.title, card.why, ...card.items, ...card.docs.map(doc => doc[0])].join(' ');
+      const words = P.internalWords.filter(word => body.includes(word) && !(P.setupAllowed ?? []).includes(word));
+      if (words.length) out.push(`작업 내역 ‘${card.title}’에 내부용 표현이 있습니다: ${words.join(', ')}`);
+      for (const [label, url] of card.docs) if (!/^https?:\/\/\S+$/.test(url)) out.push(`작업 내역 ‘${card.title}’의 참고 자료 ‘${label}’에 주소가 없어 고객용에는 나오지 않습니다.`);
+    }
+  }
+  if (!SETUP && (data.metrics ?? '').trim() && !webRows().length && !P.review.reviews.some(item => /AI 웹 답변/.test(item)))
     out.push('‘AI 웹 답변’ 캡처가 없어 그 칸 없이 나옵니다. 필요하면 아래 ‘캡처 넣기’로 넣어 주세요.');
   const remarkWords = P.internalWords.filter(word => (data.remarks ?? '').includes(word));
   if (remarkWords.length) out.push(`‘특이사항’에 내부용 표현이 있습니다: ${remarkWords.join(', ')}`);
@@ -243,7 +311,9 @@ function liveChecks() {
   return out;
 }
 function leaks(html) {
-  const text = html.replace(/data:image\/[a-z]+;base64,[A-Za-z0-9+/=]+/g, '');
+  let text = html.replace(/data:image\/[a-z]+;base64,[A-Za-z0-9+/=]+/g, '');
+  // 기획 매니저가 참고 자료로 직접 넣은 문서 주소는 그 주소만 검사에서 뺍니다.
+  for (const url of docUrls().sort((a, b) => b.length - a.length)) text = text.split(url).join('');
   return P.leakPatterns.map(([label, pattern]) => { const match = new RegExp(pattern).exec(text); return match && `${label}: ${match[0].slice(0, 60)}`; }).filter(Boolean);
 }
 
@@ -268,7 +338,7 @@ function download(text, name, type) {
 }
 function refreshSide() {
   const fails = P.review.fails;
-  const stale = /문구가 비어|내부용 표현|확인되지 않는 숫자|개선 계획이 비어/;
+  const stale = /문구가 비어|내부용 표현|확인되지 않는 숫자|개선 계획이 비어|다음 달 계획이 비어|작업 내역이 비어|참고 자료 ‘/;
   const upcomingDone = item => work.manualUpcoming && /^확인 필요: 발행 예정:/.test(item);
   const hasGpt = webRows().some(row => row[0] === 'ChatGPT');
   const fixed = P.review.reviews.filter(item => (!stale.test(item) || /집계 메모/.test(item))
@@ -279,7 +349,7 @@ function refreshSide() {
   badge.textContent = { PASS: '검사 통과', REVIEW: '확인 필요', FAIL: '내보내기 불가' }[status];
   badge.className = 'badge ' + status;
   exportButton.disabled = pdfButton.disabled = status === 'FAIL';
-  const changed = PROSE.filter(([field]) => (data[field] ?? '') !== (work.draft[field] ?? ''));
+  const changed = REVERTABLE.filter(([field]) => (data[field] ?? '') !== (work.draft[field] ?? ''));
   side.replaceChildren(
     el('h2', { textContent: '확인이 필요한 항목' }),
     fails.length || fixed.length || live.length ? el('ul', {},
@@ -291,8 +361,11 @@ function refreshSide() {
     changed.length ? el('ul', {}, ...changed.map(([field, label]) => el('li', {},
       el('b', { textContent: label }), el('br'),
       el('button', { textContent: '처음 문안으로 되돌리기', onclick: () => revert(field) })))) : el('p', { className: 'empty', textContent: '아직 고친 문구가 없습니다.' }),
+    ...(SETUP ? [el('h2', { textContent: '작업 내역 카드' }),
+      el('p', { textContent: '카드의 제목·상태·설명·내용·참고 자료를 본문에서 바로 고칩니다. 내용을 비운 카드는 고객용에 나오지 않습니다.' }),
+      el('button', { textContent: '빈 카드 추가', onclick: addSetupCard })] : []),
     ...numberSection(),
-    ...captureSection(),
+    ...(SETUP ? [] : captureSection()),
     el('h2', { textContent: '사용 방법' }),
     ...helpSection(),
   );
@@ -444,6 +517,26 @@ function captureSection() {
 function helpSection() {
   const group = (title, items) => el('div', { className: 'help' }, el('h3', { textContent: title }),
     el('ol', {}, ...items.map(([head, text]) => el('li', {}, el('b', { textContent: head }), text))));
+  if (SETUP) return [
+    group('1. 고치기', [
+      ['작업 내역 ', '카드마다 제목·상태(완료·진행 중)·설명·내용을 눌러 고칩니다. 내용은 한 줄에 하나씩 적고, 줄을 지우면 그 줄이 빠집니다.'],
+      ['카드 넣고 빼기 ', '위 ‘빈 카드 추가’로 넣습니다. 해당 없는 카드는 내용을 비워 두면 고객용에 나오지 않습니다.'],
+      ['참고 자료 ', '‘자료 이름 | https://주소’ 형식으로 한 줄에 하나씩 적습니다. 고객사에 공유해도 되는 문서만 넣습니다.'],
+      ['요약·다음 달 계획 ', '파란 점선 칸을 눌러 바로 고칩니다.'],
+      ['수치 ', '노란 점선 수치는 원본 화면과 다를 때만 고칩니다.'],
+      ['특이사항 ', '고객사에 따로 전할 말이 있을 때만 적습니다. 비우면 고객용에 나오지 않습니다.'],
+    ]),
+    group('2. 저장', [
+      ['고객용 HTML 저장 ', '고객사에 보낼 파일입니다. 지금까지 고친 내용이 모두 들어갑니다.'],
+      ['고객용 PDF 저장 ', '고객사가 PDF를 요청한 경우에만 씁니다. 인쇄 창에서 대상을 ‘PDF로 저장’으로 고릅니다.'],
+      ['초안 저장 ', '나중에 이어서 고치거나 ‘다시 생성’을 할 때 씁니다. 저장하지 않고 닫으면 고친 내용이 사라집니다.'],
+    ]),
+    group('3. 전달', [
+      ['기본은 HTML ', '고객용 HTML을 표의 ‘최종본’ 칸에 올리고 고객사에 전달합니다.'],
+      ['PDF는 요청 시에만 ', '고객사가 요청하면 PDF를 함께 보내거나 PDF만 보냅니다.'],
+    ]),
+    el('p', { className: 'help-note', textContent: '콘텐츠 발행 전 양식입니다. 콘텐츠가 발행된 달부터는 정규 양식으로 만들어집니다.' }),
+  ];
   return [
     group('1. 고치기', [
       ['문구 ', '파란 점선 칸을 눌러 바로 고칩니다.'],

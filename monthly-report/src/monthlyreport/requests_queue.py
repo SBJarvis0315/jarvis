@@ -69,7 +69,8 @@ def enqueue(notion: Client, period: str = "", dry: bool = False) -> dict[str, An
             continue
     # 표에 '담당자'(사람) 칸이 있으면 프로젝트의 담당자를 그대로 옮겨 적습니다. 칸이 없으면 아무것도 하지 않습니다.
     owner_column = columns(notion).get("담당자", {}).get("type") == "people"
-    created, skipped = [], []
+    created, skipped, omitted = [], [], []
+    _, month_end = tables.month_range(period)
     for row in notion.rows(notion_source.PROJECTS):
         props = row["properties"]
         name = plain(props.get("프로젝트 이름"))
@@ -78,6 +79,10 @@ def enqueue(notion: Client, period: str = "", dry: bool = False) -> dict[str, An
             continue
         if (notion_source.squash(name), period) in existing:
             skipped.append(name)
+            continue
+        reason = _omit(notion, row, period, month_end.isoformat())
+        if reason:  # 사람이 표에 직접 요청 행을 만들면 그때는 만듭니다.
+            omitted.append({"client": name, "reason": reason})
             continue
         if not dry:
             fields = {"고객사": {"title": [{"type": "text", "text": {"content": name}}]},
@@ -90,7 +95,26 @@ def enqueue(notion: Client, period: str = "", dry: bool = False) -> dict[str, An
                 "parent": {"type": "data_source_id", "data_source_id": DATA_SOURCE}, "properties": fields})
         existing.add((notion_source.squash(name), period))
         created.append(name)
-    return {"period": period, "created": created, "already": skipped}
+    return {"period": period, "created": created, "already": skipped, "omitted": omitted}
+
+
+def _omit(notion: Client, project: dict[str, Any], period: str, month_end: str) -> str:
+    """자동 생성에서 빼는 사유. 착수 전인 달, 저단가 고객사의 콘텐츠 발행 전 달. 판단할 수 없으면 빼지 않습니다."""
+    from . import notion_source
+
+    props = project["properties"]
+    start = plain(props.get("시작일"))[:10]
+    if start >= "2000" and start > month_end:
+        return f"시작일({start})이 집계 월보다 뒤입니다."
+    if plain(props.get("고객사 유형")) != "저단가":
+        return ""
+    try:
+        planners = notion_source.find_planners(notion, project["id"])
+        if notion_source.published_ever(notion, planners["content"], period) == 0:
+            return "저단가 고객사는 콘텐츠 발행 전 리포트를 만들지 않습니다."
+    except NotionError:
+        pass
+    return ""
 
 
 def pending(notion: Client) -> list[dict[str, Any]]:
