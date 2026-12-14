@@ -1,0 +1,144 @@
+"""작업 파일 → 렌더러가 읽는 값(report·publishedPosts·upcomingPosts).
+
+고객용 HTML 에는 여기서 고른 값만 들어갑니다. warnings 와 내부 필드
+(searchSource·gaSource·sohaSource)는 이 함수의 결과에 없습니다.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from . import tables
+
+HOSPITAL = re.compile(r"병원|의원|클리닉|치과|한의원|외과|내과|안과|피부과")
+
+
+def terms(client: str, industry: str = "") -> dict[str, Any]:
+    """업종에 맞는 표현. 병원이 아닌 고객사에 '병원·환자·내원'이 남지 않게 합니다."""
+    kind = industry.strip() or ("병원" if HOSPITAL.search(client) else "")
+    if kind in ("병원", "의원", "의료"):
+        name, content, competitors = "병원명", "병원 콘텐츠", "경쟁 병원별 브랜드 언급률"
+        share = "추적 중인 병원들의 전체 언급 중 우리 병원이 차지한 비율입니다."
+        mention = "전체 AI 답변 중 우리 병원 이름이 등장한 답변의 비율입니다."
+        citation = "전체 AI 답변 중 우리 병원 웹사이트를 출처로 인용한 답변의 비율입니다."
+        rank = "추적 중인 병원을 브랜드 언급률 기준으로 비교한 순위입니다."
+    else:
+        name, content, competitors = "브랜드명", "자사 콘텐츠", "경쟁사별 브랜드 언급률"
+        share = "추적 중인 브랜드의 전체 언급 중 우리 브랜드가 차지한 비율입니다."
+        mention = "전체 AI 답변 중 우리 브랜드 이름이 등장한 답변의 비율입니다."
+        citation = "전체 AI 답변 중 자사 웹사이트를 출처로 인용한 답변의 비율입니다."
+        rank = "추적 중인 브랜드를 브랜드 언급률 기준으로 비교한 순위입니다."
+    return {
+        "comparisonNote": f"{name}이 언급되거나 {content}가 인용된 응답 비율",
+        "newQuestionsNote": f"전월에 노출되지 않았던 질문에서 {name}이 언급되거나 {content}가 인용됐습니다.",
+        "competitorsTitle": competitors,
+        "mentionBadge": f"{name} 언급",
+        "definitions": [
+            ["질문 커버리지율",
+             f"추적 질문 중 하나 이상의 AI 채널에서 {name}이 언급되거나 {content}가 인용된 질문의 비율입니다."],
+            ["브랜드 점유율", share],
+            ["브랜드 언급률", mention],
+            ["우리 사이트 인용률", citation],
+            ["브랜드 순위", rank],
+        ],
+    }
+
+
+def _type_key(kind: str) -> str:
+    return {"롱폼": "long", "숏폼": "short"}[kind]
+
+
+def build(data: dict[str, str]) -> dict[str, Any]:
+    """검증을 통과한 data → 바인딩. 형식 오류는 validate 가 먼저 잡습니다."""
+    year, month = tables.split_period(data["period"])
+    rows = {field: tables.parse(field, data.get(field, "")) for field in tables.COLUMNS}
+
+    summary = [
+        [title, data.get(field, "").strip(), field]
+        for title, field in (("이번 달 성과", "achievement"), ("개선할 부분", "improvement"), ("다음 달에 할 일", "next"))
+        if data.get(field, "").strip()
+    ]
+    plans = [
+        [[*row, "", "", ""][i] for i in range(3)]
+        for row in rows["plans"] if any(cell for cell in row)
+    ]
+
+    metrics = []
+    for row in rows["metrics"]:
+        label, before, after = row[0], tables.number(row[1]), tables.number(row[2])
+        rank = label == "브랜드 순위"
+        if rank:
+            before, after = (None if before is None else int(before)), int(after)
+        note = row[3] if len(row) > 3 and row[3] else ""
+        metrics.append([label, before, after, [note] if note else [],
+                        "rank" if rank else "coverage" if label == "질문 커버리지율" else ""])
+
+    newly: dict[str, list[str]] = {}
+    covered = previous_covered = comparable = 0
+    for question, category, before, after in rows["prompts"]:
+        now = after == "1"
+        was = None if before in tables.EMPTY else before == "1"
+        covered += now
+        comparable += was is not None
+        previous_covered += bool(was)
+        if now and was is False:  # 전월 미측정(None)은 신규가 아닙니다.
+            newly.setdefault(category or "기타", []).append(question)
+    total = len(rows["prompts"])
+    if total and not any(metric[4] == "coverage" for metric in metrics):
+        before = previous_covered / total * 100 if comparable == total else None
+        metrics.insert(0, ["질문 커버리지율", before, covered / total * 100,
+                           [f"{total}개 질문 중 {covered}개에서 노출"], "coverage"])
+
+    def pairs(field: str, percent: bool = False) -> list[list[Any]]:
+        out = []
+        for label, before, after in rows[field]:
+            values = [tables.number(before), tables.number(after)]
+            out.append([label, *([f"{_trim(v)}%" for v in values] if percent else values)])
+        return out
+
+    evidence = {}
+    for field, key in (("soha", "sohaEvidence"), ("web", "webEvidence")):
+        evidence[key] = [
+            {"platform": row[0], "question": row[1], "observedOn": row[2], "image": row[3],
+             "mentioned": row[4] == "1", "citedUrl": (row[5] if len(row) > 5 and row[5] else None)}
+            for row in rows[field][:3]
+        ]
+
+    report: dict[str, Any] = {
+        "client": data["client"].strip(), "year": year, "month": month,
+        "previousMonth": 12 if month == 1 else month - 1, "nextMonth": 1 if month == 12 else month + 1,
+        "summary": summary, "plans": plans, "remarks": str(data.get("remarks", "")).strip(), "aiMetrics": metrics,
+        "newQuestions": [[topic, questions] for topic, questions in newly.items()],
+        "channels": pairs("channels"), "categories": pairs("categories"),
+        "competitors": pairs("competitors", percent=True),
+        **evidence,
+        "search": {"rows": rows["search"], "note": data.get("searchNote", "").strip()} if rows["search"] else None,
+        "analytics": ({"rows": rows["ga"], "channels": rows["gaChannels"], "note": data.get("gaNote", "").strip()}
+                      if rows["ga"] or rows["gaChannels"] else None),
+        "terms": terms(data["client"], data.get("industry", "")),
+    }
+
+    published: dict[str, list[list[Any]]] = {"long": [], "short": []}
+    upcoming: dict[str, list[str]] = {"long": [], "short": []}
+    for row in rows["published"]:
+        row = row + [""] * (5 - len(row))
+        published[_type_key(row[0])].append([row[1], row[2], row[3], row[4] or None])
+    for kind, title in rows["upcoming"]:
+        upcoming[_type_key(kind)].append(title)
+
+    return {
+        "report": report, "publishedPosts": published, "upcomingPosts": upcoming,
+        "outputTitle": tables.output_name(data["client"], data["period"]),
+    }
+
+
+def _trim(value: float | None) -> str:
+    return f"{value:.2f}".rstrip("0").rstrip(".") if value is not None else ""
+
+
+def used_images(bindings: dict[str, Any]) -> list[str]:
+    """실제 화면에 쓰는 이미지 파일명. 고객용 HTML 에는 이것만 넣습니다."""
+    names = [item["image"] for key in ("sohaEvidence", "webEvidence") for item in bindings["report"][key]]
+    names += [row[3] for key in ("long", "short") for row in bindings["publishedPosts"][key] if row[3]]
+    return list(dict.fromkeys(names))

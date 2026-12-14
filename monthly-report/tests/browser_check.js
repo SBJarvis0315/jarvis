@@ -1,0 +1,146 @@
+// 고객용 HTML 을 네트워크를 끈 브라우저로 열어 확인합니다. 인자: 폴더(full.html, one.html, bare.html, studio.html)
+const { chromium } = require('playwright');
+const path = require('path');
+const assert = require('assert');
+
+(async () => {
+  const dir = process.argv[2];
+  const browser = await chromium.launch();
+  const context = await browser.newContext({ offline: true, viewport: { width: 1280, height: 900 } });
+  const problems = [];
+  const open = async name => {
+    const page = await context.newPage();
+    page.on('pageerror', error => problems.push(`${name}: ${error.message}`));
+    page.on('request', request => { if (!request.url().startsWith('file:') && !request.url().startsWith('data:') && !request.url().startsWith('blob:') && !request.url().startsWith('about:')) problems.push(`${name}: 외부 요청 ${request.url()}`); });
+    await page.goto('file://' + path.join(dir, name));
+    await page.waitForTimeout(400);
+    return page;
+  };
+
+  // T09 — 3장씩: 버튼으로 넘기고, 인쇄에서는 여섯 장이 모두 나온다
+  const full = await open('full.html');
+  assert.deepStrictEqual(await full.locator('header nav a').allTextContents(), ['요약', 'AEO/GEO', 'GOOGLE', '익월 계획']);
+  assert.strictEqual(await full.locator('.evidence-panel').count(), 2);
+  assert.strictEqual(await full.locator('.evidence-track figure:visible').count(), 2);
+  const first = full.locator('.evidence-panel').first();
+  await first.locator('[data-slide="1"]').click();
+  assert.strictEqual(await first.locator('.evidence-navigation span').textContent(), '2 / 3');
+  await full.emulateMedia({ media: 'print' });
+  assert.strictEqual(await full.locator('.evidence-track figure:visible').count(), 6);
+  assert.strictEqual(await full.locator('.evidence-navigation:visible, header:visible').count(), 0);
+  await full.emulateMedia({ media: 'screen' });
+  assert.ok(await full.evaluate(() => [...document.querySelectorAll('main img')].every(image => image.naturalWidth > 0)));
+  assert.strictEqual(await full.locator('.metrics .card').count(), 5);
+  assert.match(await full.locator('.coverage-card').textContent(), /질문 커버리지율/);
+  assert.strictEqual(await full.locator('#definitions dt').count(), 5);
+  assert.strictEqual(await full.locator('.ga-chart').count(), 2);
+  assert.strictEqual(await full.locator('details, [title]').count(), 0);   // 접기·마우스 올리기 없음
+  assert.strictEqual(await full.locator('text=캡처 영역').count(), 0);
+
+  // T09 — 1장: 넘기기 버튼 없음, 한쪽만 있으면 폭을 채운다
+  const one = await open('one.html');
+  assert.strictEqual(await one.locator('.evidence-panel').count(), 1);
+  assert.strictEqual(await one.locator('.evidence-navigation').count(), 0);
+
+  // T08·T09 — 0장, Google·Soha 미측정: 제목·메뉴까지 사라진다
+  const bare = await open('bare.html');
+  assert.deepStrictEqual(await bare.locator('header nav a').allTextContents(), ['요약', '익월 계획']);
+  assert.strictEqual(await bare.locator('#ai, #traffic, .evidence-panel').count(), 0);
+  assert.match(await bare.locator('#upcoming-lists').textContent(), /추후 공유 예정/);
+  assert.match(await bare.locator('#plan-title').textContent(), /^1월 개선 계획$/);          // T12
+  assert.doesNotMatch(await bare.locator('body').innerText(), /병원|환자|내원/);
+
+  // T10 — 편집본: 고친 문구만 바뀌고 실행 취소로 돌아온다
+  const studio = await open('studio.html');
+  const frame = studio.frames().find(item => item !== studio.mainFrame());
+  const prose = frame.locator('[data-prose="improvement"]');
+  const before = await prose.innerText();
+  const numbers = await frame.locator('#gsc').innerText();
+  await prose.click();
+  await studio.keyboard.type('고친 문장. ');
+  await frame.locator('#report-title').click();
+  assert.notStrictEqual(await prose.innerText(), before);
+  assert.strictEqual(await studio.locator('aside li b').first().textContent(), '개선할 부분');
+  assert.strictEqual(await frame.locator('#gsc [contenteditable]').count(), 0);            // 수치는 보호
+  await studio.locator('button', { hasText: '실행 취소' }).click();
+  await studio.waitForTimeout(200);
+  assert.strictEqual(await prose.innerText(), before);
+  assert.strictEqual(await frame.locator('#gsc').innerText(), numbers);
+
+  // 수치 고치기 — 잠금 없이 본문의 수치를 눌러 바로 고치면 화면·기록·고객용 HTML 에 반영된다
+  const fs = require('fs');
+  const live = () => studio.frames().find(item => item !== studio.mainFrame());
+  const cited = () => live().locator('#metrics [data-num][data-label="우리 사이트 인용률"][data-column="2"]');
+  assert.strictEqual(await studio.locator('aside input').count(), 0);                       // 왼쪽 입력칸은 없다
+  assert.strictEqual(await cited().innerText(), '18.4%');
+  await cited().click();
+  assert.strictEqual(await cited().innerText(), '18.36');                                   // 누르면 반올림 전 값
+  await studio.keyboard.press('Control+A');
+  await studio.keyboard.type('abc');
+  await studio.keyboard.press('Enter');
+  await studio.waitForTimeout(300);
+  assert.strictEqual(await cited().innerText(), '18.4%');                                   // 숫자가 아니면 받지 않는다
+  assert.doesNotMatch(await studio.locator('aside').innerText(), /사람이 수정/);
+  await cited().click();
+  await studio.keyboard.press('Control+A');
+  await studio.keyboard.type('19.1');
+  await studio.keyboard.press('Enter');
+  await studio.waitForTimeout(600);
+  assert.match(await live().locator('#metrics').innerText(), /19\.1/);
+  assert.doesNotMatch(await live().locator('#metrics').innerText(), /18\.4%/);            // 화면은 소수 첫째 자리까지
+  assert.match(await studio.locator('aside').innerText(), /18\.36 → 19\.1 \(사람이 수정\)/);
+  assert.match(await live().locator('[data-prose="improvement"]').innerText(), /./);          // 문구 편집은 그대로
+  // 그래프의 채널 수치도 본문에서 고친다
+  assert.ok(await live().locator('#comparison [data-num]').count() > 0);
+  assert.ok(await live().locator('#competitors [data-num]').count() > 0);
+
+  // 특이사항 — 편집본에는 늘 빈칸으로 나오고, 적었을 때만 고객용에 나온다
+  const remarks = () => live().locator('#remarks');
+  assert.strictEqual(await remarks().innerText(), '');
+  await remarks().click();
+  await studio.keyboard.type('12월 둘째 주 휴진 일정이 있습니다.');
+  await live().locator('#report-title').click();
+  // 캡처 넣기 — 기획 매니저가 직접 찍은 AI 답변 화면을 넣고 뺀다
+  const webCount = async () => live().locator('.evidence-panel[aria-label="AI 웹 답변"] figure').count();
+  const startCount = await webCount();
+  while (await studio.locator('aside button', { hasText: '빼기' }).count() > 2) {
+    await studio.locator('aside button', { hasText: '빼기' }).first().click();
+    await studio.waitForTimeout(400);
+  }
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+  await studio.locator('.capture button', { hasText: '캡처 넣기' }).click();
+  await studio.waitForTimeout(200);
+  assert.match(await studio.locator('#toast').innerText(), /질문을 적어/);                   // 질문 없이는 받지 않는다
+  await studio.locator('.capture input[placeholder^="AI에"]').fill('근처에서 진료 잘 보는 곳 알려줘');
+  await studio.locator('.capture input[type="file"]').setInputFiles({ name: 'gpt.png', mimeType: 'image/png', buffer: png });
+  await studio.locator('.capture button', { hasText: '캡처 넣기' }).click();
+  await studio.waitForTimeout(900);
+  const panel = live().locator('.evidence-panel[aria-label="AI 웹 답변"]');
+  assert.match(await panel.innerHTML(), /근처에서 진료 잘 보는 곳 알려줘/);
+  assert.match(await panel.innerHTML(), /ChatGPT/);
+  assert.match(await studio.locator('aside').innerText(), /ChatGPT · \d{4}-\d{2}-\d{2}/);
+  assert.ok(startCount >= 0);
+  const [exported] = await Promise.all([studio.waitForEvent('download'), studio.locator('button', { hasText: '고객용 HTML 저장' }).click()]);
+  const clientFile = path.join(dir, 'corrected-client.html');
+  await exported.saveAs(clientFile);
+  const clientHtml = fs.readFileSync(clientFile, 'utf8');
+  assert.match(clientHtml, /19\.1/);
+  assert.doesNotMatch(clientHtml, /사람이 수정|overrides|고친 수치|contenteditable/);
+  const corrected = await open('corrected-client.html');
+  assert.strictEqual(await corrected.locator('#remarks').innerText(), '12월 둘째 주 휴진 일정이 있습니다.');
+  assert.strictEqual(await corrected.locator('[data-num], .edit-only').count(), 0);
+  assert.match(await corrected.locator('.evidence-panel[aria-label="AI 웹 답변"]').innerHTML(), /근처에서 진료 잘 보는 곳 알려줘/);
+  assert.match(clientHtml, /manual-web-\d+\.jpg/);
+  const plain = await open('full.html');
+  assert.strictEqual(await plain.locator('#remarks-panel').count(), 0);                       // 비어 있으면 고객용에 칸이 없다
+  const [saved] = await Promise.all([studio.waitForEvent('download'), studio.locator('button', { hasText: '편집본 저장' }).click()]);
+  await saved.saveAs(path.join(dir, 'corrected-studio.html'));                               // 파이썬 쪽에서 이어서 확인
+  await studio.locator('button', { hasText: '원래 값으로' }).click();
+  await studio.waitForTimeout(600);
+  assert.match(await live().locator('#metrics').innerText(), /18\.4%/);
+  assert.doesNotMatch(await studio.locator('aside').innerText(), /사람이 수정/);
+
+  assert.deepStrictEqual(problems, []);
+  await browser.close();
+  console.log('OK');
+})().catch(error => { console.error(error); process.exit(1); });

@@ -1,0 +1,180 @@
+"""Notion '월간 리포트' 표 — 팀원의 요청을 받고 편집본을 돌려줍니다.
+
+팀원은 Claude 도 저장소도 쓰지 않습니다. 표에 고객사를 적고 상태를 '요청'으로 두면
+루틴이 편집본 HTML 을 만들어 그 행에 첨부하고 상태를 '검수 대기'로 바꿉니다.
+고친 편집본을 올리고 '다시 생성'으로 바꾸면, 사람이 고친 문구는 남기고 다시 만듭니다.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+import requests
+
+from . import render, tables, validate, workspace
+from .notion_source import API, Client, NotionError, plain
+
+#: 자동화 운영센터 > 월간 리포트
+DATA_SOURCE = "43668fa2-06ff-8115-9521-000bfdabd3a5"
+PENDING = ("요청", "다시 생성")
+KST = timezone(timedelta(hours=9))
+VERDICT = {"PASS": "통과", "REVIEW": "확인 필요", "FAIL": "내보내기 불가"}
+TEXT_LIMIT = 1900
+
+
+def parse_period(text: str, today: datetime | None = None) -> str:
+    """'2026-11', '2026.11', '26.11', '2026년 11월', '11월' 을 읽습니다. 비어 있으면 지난달입니다."""
+    now = today or datetime.now(KST)
+    current = f"{now.year:04d}-{now.month:02d}"
+    text = (text or "").strip()
+    if not text:
+        return tables.shift(current, -1)
+    match = re.fullmatch(r"(\d{2}|\d{4})\s*[.\-/년]\s*(\d{1,2})\s*월?", text)
+    if match:
+        year = int(match.group(1))
+        period = f"{year + 2000 if year < 100 else year:04d}-{int(match.group(2)):02d}"
+    else:
+        match = re.fullmatch(r"(\d{1,2})\s*월", text)
+        if not match:
+            raise ValueError(f"집계 월을 읽을 수 없습니다: {text!r} (예: 2026-11)")
+        month = int(match.group(1))
+        period = f"{now.year if month <= now.month else now.year - 1:04d}-{month:02d}"
+    tables.split_period(period)
+    if period > current:
+        raise ValueError(f"{period}은 아직 오지 않은 달입니다.")
+    return period
+
+
+def _text(value: str) -> dict[str, Any]:
+    return {"rich_text": [{"type": "text", "text": {"content": value[:TEXT_LIMIT]}}] if value else []}
+
+
+def enqueue(notion: Client, period: str = "", dry: bool = False) -> dict[str, Any]:
+    """위키 프로젝트 중 상태가 '진행 중'이고 팀이 Medical 인 고객사마다 그 달의 요청 행을 만듭니다.
+
+    같은 고객사·같은 달의 행이 이미 있으면 만들지 않습니다(두 번 돌려도 안전).
+    """
+    from . import notion_source
+
+    period = parse_period(period)
+    existing: set[tuple[str, str]] = set()
+    for row in notion.rows(DATA_SOURCE):
+        props = row["properties"]
+        try:
+            existing.add((notion_source.squash(plain(props.get("고객사"))), parse_period(plain(props.get("집계 월")))))
+        except ValueError:
+            continue
+    created, skipped = [], []
+    for row in notion.rows(notion_source.PROJECTS):
+        props = row["properties"]
+        name = plain(props.get("프로젝트 이름"))
+        teams = [item["name"] for item in props.get("팀", {}).get("multi_select", [])]
+        if not name or "템플릿" in name or plain(props.get("상태")) != "진행 중" or "Medical" not in teams:
+            continue
+        if (notion_source.squash(name), period) in existing:
+            skipped.append(name)
+            continue
+        if not dry:
+            notion.call("POST", "/pages", json={
+                "parent": {"type": "data_source_id", "data_source_id": DATA_SOURCE},
+                "properties": {"고객사": {"title": [{"type": "text", "text": {"content": name}}]},
+                               "집계 월": _text(period), "상태": {"select": {"name": "요청"}},
+                               "요청 메모": _text("매월 자동 생성")}})
+        existing.add((notion_source.squash(name), period))
+        created.append(name)
+    return {"period": period, "created": created, "already": skipped}
+
+
+def pending(notion: Client) -> list[dict[str, Any]]:
+    out = []
+    for row in notion.rows(DATA_SOURCE):
+        props = row["properties"]
+        status = plain(props.get("상태"))
+        if status not in PENDING:
+            continue
+        item: dict[str, Any] = {
+            "row": row["id"], "client": plain(props.get("고객사")), "status": status,
+            "memo": plain(props.get("요청 메모")), "edited": bool(props.get("고친 편집본", {}).get("files")),
+        }
+        try:
+            item["period"] = parse_period(plain(props.get("집계 월")))
+        except ValueError as exc:
+            item["error"] = str(exc)
+        if not item["client"]:
+            item["error"] = "고객사 이름이 비어 있습니다."
+        out.append(item)
+    return out
+
+
+def update(notion: Client, row: str, **props: Any) -> None:
+    notion.call("PATCH", f"/pages/{row}", json={"properties": props})
+
+
+def start(notion: Client, row: str) -> dict[str, Any]:
+    """행을 '생성 중'으로 잡고, 올려 둔 고친 편집본이 있으면 작업 폴더에 되돌려 놓습니다."""
+    page = notion.call("GET", f"/pages/{row}")
+    props = page["properties"]
+    client, period = plain(props.get("고객사")), parse_period(plain(props.get("집계 월")))
+    info: dict[str, Any] = {"row": row, "client": client, "period": period,
+                            "memo": plain(props.get("요청 메모")), "adopted": False}
+    files = props.get("고친 편집본", {}).get("files") or []
+    if files:
+        latest = files[-1]
+        url = latest[latest["type"]]["url"]
+        response = requests.get(url, timeout=120)
+        response.raise_for_status()
+        work = render.extract_work(response.content.decode("utf-8-sig"))
+        if re.sub(r"\s+", "", work["data"].get("client", "")) != re.sub(r"\s+", "", client) \
+                and re.sub(r"\s+", "", client) not in re.sub(r"\s+", "", work["data"].get("client", "")):
+            raise ValueError(f"올린 편집본은 ‘{work['data'].get('client')}’ 것입니다. 이 행의 고객사와 다릅니다.")
+        if work["data"].get("period") != period:
+            raise ValueError(f"올린 편집본은 {work['data'].get('period')} 것입니다. 이 행의 집계 월({period})과 다릅니다.")
+        workspace.adopt(work)
+        info["adopted"] = True
+        info["client"] = work["data"]["client"]
+    update(notion, row, **{"상태": {"select": {"name": "생성 중"}}, "확인할 항목": _text("")})
+    return info
+
+
+def upload(notion: Client, path: Path, name: str) -> str:
+    created = notion.call("POST", "/file_uploads", json={"filename": name, "content_type": "text/html"})
+    response = notion.session.post(
+        f"{API}/file_uploads/{created['id']}/send",
+        files={"file": (name, path.read_bytes(), "text/html")},
+        headers={"Content-Type": None}, timeout=300,
+    )
+    if not response.ok:
+        raise NotionError(f"편집본을 Notion 에 올리지 못했습니다: {response.status_code} {response.text[:200]}")
+    return created["id"]
+
+
+def deliver(notion: Client, row: str, client: str, period: str) -> dict[str, Any]:
+    """소스를 합쳐 편집본을 만들고 행에 첨부합니다. FAIL 이어도 무엇이 빠졌는지 보이도록 올립니다."""
+    work, home = workspace.assemble(client, period)
+    result = validate.validate(work)
+    name = tables.output_name(work["data"]["client"], period) + " (편집본).html"
+    import json
+
+    (home / "work.json").write_text(json.dumps(work, ensure_ascii=False), encoding="utf-8")
+    target = home / name
+    target.write_text(render.studio_html(work), encoding="utf-8")
+    upload_id = upload(notion, target, name)
+    notes = [f"[내보내기 불가] {item}" for item in result.fails] + list(result.reviews) + workspace.override_notes(work)
+    update(notion, row, **{
+        "편집본": {"files": [{"type": "file_upload", "file_upload": {"id": upload_id}, "name": name}]},
+        "고친 편집본": {"files": []},
+        "상태": {"select": {"name": "내보내기 불가" if result.fails else "검수 대기"}},
+        "검사 결과": {"select": {"name": VERDICT[result.status]}},
+        "확인할 항목": _text("\n".join(f"· {item}" for item in notes)),
+        "집계 월": _text(period),
+        "생성 시각": {"date": {"start": datetime.now(KST).isoformat(timespec="minutes")}},
+    })
+    return {"row": row, "status": result.status, "file": str(target), "size": target.stat().st_size,
+            "fails": result.fails, "reviews": result.reviews}
+
+
+def fail(notion: Client, row: str, message: str) -> None:
+    update(notion, row, **{"상태": {"select": {"name": "오류"}}, "확인할 항목": _text(message)})

@@ -1,0 +1,11 @@
+[tool.ruff]
+# 한글 문구와 표 행을 한 줄에 두는 편이 원본과 대조하기 쉽습니다.
+line-length = 130
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "RUF"]
+ignore = ["E402", "RUF001", "RUF003"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]

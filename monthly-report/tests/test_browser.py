@@ -1,0 +1,53 @@
+"""T09·T11 — 실제 브라우저(네트워크 차단)로 고객용 HTML 과 편집본을 엽니다."""
+
+import copy
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from monthlyreport import render, tables, validate
+
+NODE = shutil.which("node")
+
+
+def _has_playwright() -> bool:
+    if not NODE:
+        return False
+    return subprocess.run([NODE, "-e", "require('playwright')"], capture_output=True).returncode == 0
+
+
+@pytest.mark.skipif(not _has_playwright(), reason="node 와 playwright 가 필요합니다")
+def test_reports_in_a_real_browser(full_work, tmp_path):
+    (tmp_path / "full.html").write_text(render.client_html(full_work), encoding="utf-8")
+    (tmp_path / "studio.html").write_text(render.studio_html(full_work), encoding="utf-8")
+
+    one = copy.deepcopy(full_work)
+    one["data"]["soha"] = one["data"]["soha"].split("\n")[0]
+    one["data"]["web"] = ""
+    (tmp_path / "one.html").write_text(render.client_html(one), encoding="utf-8")
+
+    bare = {"version": 1, "assets": {}, "data": {
+        "client": "법무법인 대세", "period": "2026-12",
+        "achievement": "12월에 칼럼 2건을 발행했습니다.", "improvement": "검색 유입은 아직 측정하지 않습니다.",
+        "next": "1월 발행 일정을 확정하겠습니다.", "plans": "발행 일정 확정\t1월 글의 주제를 정합니다.\t발행 건수",
+        "published": tables.serialize([["롱폼", "상속 포기 절차", "https://example.kr/a/"],
+                                       ["숏폼", "유류분이란?", "https://example.kr/b/"]]),
+    }}
+    (tmp_path / "bare.html").write_text(render.client_html(bare), encoding="utf-8")
+
+    run = subprocess.run([NODE, str(Path(__file__).with_name("browser_check.js")), str(tmp_path)],
+                         capture_output=True, text=True, timeout=180)
+    assert run.returncode == 0, run.stdout + run.stderr
+
+    # 고친 편집본을 다시 올리면 사람이 고친 수치와 기록이 남습니다.
+    work = render.load_work(tmp_path / "corrected-studio.html")
+    assert work["overrides"] == [{"field": "metrics", "label": tables.CITATION_KPI, "column": 2, "from": "18.36", "to": "19.1"}]
+    row = next(cells for cells in tables.parse("metrics", work["data"]["metrics"]) if cells[0] == tables.CITATION_KPI)
+    assert row[2] == "19.1"
+    # 사람이 넣은 캡처와 특이사항도 편집본에 남고, 검사를 통과하는 형식입니다.
+    assert work["manualWeb"] is True and work["data"]["remarks"]
+    manual = [cells for cells in tables.parse("web", work["data"]["web"]) if cells[3].startswith("manual-web-")]
+    assert len(manual) == 1 and manual[0][0] == "ChatGPT" and manual[0][3] in work["assets"]
+    assert not validate.validate(work).fails
