@@ -161,7 +161,7 @@ def find_planners(notion: Client, page: str) -> dict[str, str]:
 
 
 def no_rank(text: str) -> str:
-    """노출내역 칸의 '-'·'–'·'없음' 같은 표시는 순위가 없다는 뜻입니다. 빈 값으로 돌려줍니다."""
+    """노출내역 칸의 '-'(줄표 종류 포함)·'없음' 같은 표시는 순위가 없다는 뜻입니다. 빈 값으로 돌려줍니다."""
     value = text.strip()
     return "" if not value.strip("-–—−ㅡxX· ") or value in ("없음", "미노출", "순위 없음", "N/A", "n/a") else value
 
