@@ -20,7 +20,10 @@ aside ul{list-style:none;margin:0;padding:0;display:grid;gap:7px}
 aside li{border:1px solid var(--line);border-radius:8px;padding:8px 10px;word-break:keep-all;overflow-wrap:anywhere}
 aside li.fail{border-color:#e2c5c7;background:#fbf4f4}aside li.live{border-color:#e6d9bd;background:#fcf9f1}
 aside li button{padding:2px 8px;font-size:12px;margin-top:5px}
-aside p{color:var(--muted);margin:0 0 8px}.empty{color:var(--muted)}
+aside p{color:var(--muted);margin:0 0 8px}
+.help{border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:0 0 8px}.help h3{font-size:13px;margin:0 0 6px}
+.help ol{list-style:none;margin:0;padding:0;display:grid;gap:6px}.help li{border:0;border-radius:0;padding:0;color:var(--muted)}.help li b{color:var(--ink);display:block}
+.help-note{font-size:12px}.empty{color:var(--muted)}
 .capture{display:grid;gap:6px;margin:8px 0;border:1px solid var(--line);border-radius:8px;padding:10px}
 .capture label{display:grid;gap:2px;font-size:12px;color:var(--muted)}.capture label.check{display:flex;gap:6px;align-items:center;color:var(--ink);font-size:13px}
 .capture input,.capture select{font:inherit;color:var(--ink);width:100%;border:1px solid var(--line);border-radius:6px;padding:4px 6px;min-width:0}
@@ -291,10 +294,7 @@ function refreshSide() {
     ...numberSection(),
     ...captureSection(),
     el('h2', { textContent: '사용 방법' }),
-    el('p', { textContent: '오른쪽 리포트에서 점선으로 둘러싼 문구와 수치를 눌러 바로 고칩니다. 수치(노란 점선)는 원본 화면과 다를 때만 고치세요. 증감과 그래프는 자동으로 다시 계산되고, 고친 기록은 내부용으로만 남습니다.' }),
-    el('p', { textContent: '‘발행 예정 콘텐츠’는 유형별 건수, 글 목록(한 줄에 하나), 안내 문구를 모두 고칠 수 있습니다. 고객사 기본정보에 건수가 없는 유형(그 고객사가 하지 않는 유형)은 나오지 않습니다.' }),
-    el('p', { textContent: '맨 아래 ‘특이사항’은 고객사에 따로 전할 말이 있을 때만 적습니다. 비워 두면 고객용 리포트에 나오지 않습니다.' }),
-    el('p', { textContent: '다 고쳤으면 ‘고객용 HTML 저장’을 누릅니다. 고객사에는 HTML 파일을 전달하는 것이 기본이고, 고객사가 요청한 경우에만 ‘고객용 PDF 저장’으로 PDF를 함께(또는 PDF만) 전달합니다. 나중에 이어서 하려면 ‘초안 저장’으로 이 파일을 다시 저장하세요.' }),
+    ...helpSection(),
   );
   undoButton.disabled = !history.length;
 }
@@ -439,6 +439,30 @@ function captureSection() {
     el('button', { textContent: '캡처 넣기', onclick: () => addCapture(file.files[0]) })),
     el('p', { textContent: '실제 답변 화면만 넣습니다. 로그인 이메일·다른 대화·알림이 보이지 않게 잘라서 넣어 주세요.' }));
   return out;
+}
+// 왼쪽 맨 아래 안내. 단계별로 짧게 나눠 훑어보기 쉽게 합니다.
+function helpSection() {
+  const group = (title, items) => el('div', { className: 'help' }, el('h3', { textContent: title }),
+    el('ol', {}, ...items.map(([head, text]) => el('li', {}, el('b', { textContent: head }), text))));
+  return [
+    group('1. 고치기', [
+      ['문구 ', '파란 점선 칸을 눌러 바로 고칩니다.'],
+      ['수치 ', '노란 점선 수치는 원본 화면과 다를 때만 고칩니다. 증감과 그래프는 자동으로 다시 계산됩니다.'],
+      ['발행 예정 ', '유형별 건수, 글 목록(한 줄에 하나), 안내 문구를 고칠 수 있습니다.'],
+      ['캡처 ', `위 ‘AI 웹 답변 캡처’에서 넣거나 뺍니다(최대 ${WEB_LIMIT}장).`],
+      ['특이사항 ', '고객사에 따로 전할 말이 있을 때만 적습니다. 비우면 고객용에 나오지 않습니다.'],
+    ]),
+    group('2. 저장', [
+      ['고객용 HTML 저장 ', '고객사에 보낼 파일입니다. 지금까지 고친 내용이 모두 들어갑니다.'],
+      ['고객용 PDF 저장 ', '고객사가 PDF를 요청한 경우에만 씁니다. 인쇄 창에서 대상을 ‘PDF로 저장’으로 고릅니다.'],
+      ['초안 저장 ', '나중에 이어서 고치거나 ‘다시 생성’을 할 때 씁니다. 저장하지 않고 닫으면 고친 내용이 사라집니다.'],
+    ]),
+    group('3. 전달', [
+      ['기본은 HTML ', '고객용 HTML을 표의 ‘최종본’ 칸에 올리고 고객사에 전달합니다.'],
+      ['PDF는 요청 시에만 ', '고객사가 요청하면 PDF를 함께 보내거나 PDF만 보냅니다.'],
+    ]),
+    el('p', { className: 'help-note', textContent: '고친 기록은 내부용으로만 남고 고객용 파일에는 들어가지 않습니다.' }),
+  ];
 }
 function pushToFrame(field) { frame.contentWindow.postMessage({ kind: 'leadgen-set', field, text: getProse(field) }, '*'); }
 function revert(field) {
