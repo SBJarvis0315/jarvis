@@ -465,7 +465,17 @@ def test_google_collector_never_turns_missing_into_zero():
 
     nobody = FakeGoogle("growth", sites=["https://other.co.kr/"], properties={"111": "https://other.co.kr"})
     raw = google_source.collect([nobody], "2026-11", {"domain": "shesmedi.co.kr"})
-    assert "미확인" in raw["search"]["error"] and "미확인" in raw["ga"]["error"]
+    # 두 계정을 끝까지 봤는데 없으면 초대받지 않은 것: 경고 없이 그 영역만 비웁니다.
+    assert raw == {"search": {"absent": True}, "ga": {"absent": True}}
+    source = workspace.convert("google", raw, "쉬즈메디병원", "2026-11")
+    assert source["data"] == {} and source["warnings"] == []
+    # 연결이 끊긴 계정이 있으면 없다고 단정하지 않습니다.
+    nobody.problems = ["medical 계정 연결이 만료됐거나 취소됐습니다. 동의를 다시 받아야 합니다."]
+    raw = google_source.collect([nobody], "2026-11", {"domain": "shesmedi.co.kr"})
+    assert "미확인" in raw["ga"]["error"] and "만료" in raw["ga"]["error"]
+    nobody.problems = []
+    # 지정해 둔 속성이 사라졌으면 알립니다.
+    assert "미확인" in google_source.ga([nobody], "2026-11", "shesmedi.co.kr", "999")["error"]
     two = FakeGoogle("growth", sites=["https://www.shesmedi.co.kr/blog/", "sc-domain:shesmedi.co.kr"])
     assert "여러 개" in google_source.search([two], "2026-11", "shesmedi.co.kr")["error"]
     chosen = google_source.search([two], "2026-11", "shesmedi.co.kr", "sc-domain:shesmedi.co.kr")

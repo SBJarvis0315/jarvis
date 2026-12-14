@@ -207,6 +207,14 @@ $('print').addEventListener('click', () => window.print());
 
 if (!report.search) $('gsc').closest('article').remove();
 if (!report.sohaEvidence.length && !webEvidence.length) $('ai-evidence').hidden = true;
+// 한쪽만 측정하는 고객사는 제목도 그쪽에 맞춥니다.
+if (report.search && !report.analytics) {
+  document.querySelector('#traffic .eyebrow').textContent = 'SEARCH';
+  document.querySelector('#traffic h2').textContent = '구글 검색';
+} else if (!report.search && report.analytics) {
+  document.querySelector('#traffic .eyebrow').textContent = 'TRAFFIC';
+  document.querySelector('#traffic h2').textContent = '홈페이지 유입';
+}
 if (!report.search && !report.analytics) {
   $('traffic').remove();
   document.querySelector('nav a[href="#traffic"]')?.remove();

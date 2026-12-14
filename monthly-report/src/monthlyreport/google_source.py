@@ -119,6 +119,8 @@ def search(found: list[Account], period: str, domain: str, wanted: str = "") -> 
             if (wanted and url == wanted) or (not wanted and _site_domain(url) == domain):
                 candidates.setdefault(url, account)  # 두 계정에 같은 속성이 보여도 한 번만
     if not candidates:
+        if not errors and not wanted:
+            return {"absent": True}  # 두 계정을 끝까지 봤는데 없음 = 초대받지 않은 고객사. 그 영역을 비웁니다.
         reason = f"접근 가능한 Search Console 속성에서 {wanted or domain} 을 찾지 못했습니다(클릭 0건이 아니라 미확인)."
         return {"error": " ".join([reason, *errors])}
     if len(candidates) > 1:
@@ -176,6 +178,8 @@ def ga(found: list[Account], period: str, domain: str, wanted: str = "") -> dict
         except GoogleAccessError as exc:
             errors.append(f"{account.label}: {exc}")
     if not candidates:
+        if not errors and not wanted:
+            return {"absent": True}
         reason = f"접근 가능한 GA4 속성에서 {wanted or domain} 을 찾지 못했습니다(방문 0명이 아니라 미확인)."
         return {"error": " ".join([reason, *errors])}
     if len(candidates) > 1:
@@ -216,7 +220,14 @@ def collect(found: list[Account], period: str, settings: dict[str, str]) -> dict
         raw["search"] = search(found, period, domain, settings.get("search_property", ""))
     if scope in ("auto", "ga"):
         raw["ga"] = ga(found, period, domain, settings.get("ga_property", ""))
-    for service in raw.values():  # 못 찾은 이유가 만료된 계정일 수 있어 함께 적습니다.
+    problems = getattr(found[0], "problems", [])
+    for name, label in (("search", "Search Console"), ("ga", "GA4")):
+        service = raw.get(name)
+        if not service or not problems:
+            continue
+        # 연결이 끊긴 계정이 있으면 '없음'으로 단정할 수 없습니다. 그 계정에 초대돼 있을 수 있습니다.
+        if service.pop("absent", False):
+            service["error"] = f"{label} 속성을 찾지 못했는데, 확인하지 못한 계정이 있습니다(미확인)."
         if service.get("error"):
-            service["error"] = " ".join([service["error"], *getattr(found[0], "problems", [])])
+            service["error"] = " ".join([service["error"], *problems])
     return raw

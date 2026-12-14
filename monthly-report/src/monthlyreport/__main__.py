@@ -143,8 +143,8 @@ def main(argv: list[str] | None = None) -> int:
             source = workspace.convert("google", raw, args.client, args.period)
             path = workspace.save_source(args.client, args.period, "google", source)
             print(json.dumps({"saved": str(path), "fields": sorted(source["data"]),
-                              "search": raw.get("search", {}).get("property"),
-                              "ga": raw.get("ga", {}).get("property_id"),
+                              "search": raw.get("search", {}).get("property") or "없음",
+                              "ga": raw.get("ga", {}).get("property_id") or "없음",
                               "warnings": source["warnings"]}, ensure_ascii=False, indent=1))
             return 2 if source["warnings"] else 0
         if args.command in ("soha", "google", "web", "prose"):

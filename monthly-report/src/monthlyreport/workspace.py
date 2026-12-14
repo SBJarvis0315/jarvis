@@ -105,8 +105,8 @@ def convert(kind: str, raw: dict[str, Any], client: str, period: str, base: Path
         scope = settings.get("google", "auto")
         for name, wanted, build in (("search", scope in ("auto", "search"), googlemath.search_table),
                                     ("ga", scope in ("auto", "ga"), googlemath.ga_tables)):
-            if not wanted or not raw.get(name):
-                continue
+            if not wanted or not raw.get(name) or raw[name].get("absent"):
+                continue  # 초대받지 않은 서비스는 경고 없이 그 영역만 비웁니다.
             if raw[name].get("error"):
                 warnings.append(f"{'Search Console' if name == 'search' else 'GA4'}: {raw[name]['error']}")
                 continue
