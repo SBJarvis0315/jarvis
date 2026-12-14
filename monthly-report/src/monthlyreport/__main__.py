@@ -77,6 +77,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_argument("row")
     sub.add_argument("client")
     sub.add_argument("period")
+    sub.add_argument("--note", action="append", default=[], help="요청 메모를 확인한 결과(확인할 항목 맨 위에 적힘)")
     sub = commands.add_parser("fail")
     sub.add_argument("row")
     sub.add_argument("message")
@@ -98,7 +99,7 @@ def main(argv: list[str] | None = None) -> int:
             elif args.command == "start":
                 out = requests_queue.start(notion, args.row)
             elif args.command == "deliver":
-                out = requests_queue.deliver(notion, args.row, args.client, args.period)
+                out = requests_queue.deliver(notion, args.row, args.client, args.period, args.note)
             else:
                 requests_queue.fail(notion, args.row, args.message)
                 out = {"row": args.row, "status": "오류"}

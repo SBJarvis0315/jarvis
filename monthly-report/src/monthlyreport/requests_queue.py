@@ -188,7 +188,8 @@ def upload(notion: Client, path: Path, name: str) -> str:
     return created["id"]
 
 
-def deliver(notion: Client, row: str, client: str, period: str) -> dict[str, Any]:
+def deliver(notion: Client, row: str, client: str, period: str,
+            memo_notes: list[str] | None = None) -> dict[str, Any]:
     """소스를 합쳐 편집본을 만들고 행에 첨부합니다. FAIL 이어도 무엇이 빠졌는지 보이도록 올립니다."""
     work, home = workspace.assemble(client, period)
     result = validate.validate(work)
@@ -199,7 +200,8 @@ def deliver(notion: Client, row: str, client: str, period: str) -> dict[str, Any
     target = home / name
     target.write_text(render.studio_html(work), encoding="utf-8")
     upload_id = upload(notion, target, name)
-    notes = [f"[내보내기 불가] {item}" for item in result.fails] + list(result.reviews) + workspace.override_notes(work)
+    notes = [f"[요청 메모 확인] {item.strip()}" for item in memo_notes or [] if item.strip()]
+    notes += [f"[내보내기 불가] {item}" for item in result.fails] + list(result.reviews) + workspace.override_notes(work)
     extra: dict[str, Any] = {}
     if columns(notion).get("담당자", {}).get("type") == "people":  # 비어 있을 때만 프로젝트 담당자를 적습니다.
         current = notion.call("GET", f"/pages/{row}")["properties"].get("담당자", {}).get("people", [])
