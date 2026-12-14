@@ -67,29 +67,50 @@ const assert = require('assert');
   assert.strictEqual(await prose.innerText(), before);
   assert.strictEqual(await frame.locator('#gsc').innerText(), numbers);
 
-  // 수치 고치기 — 평소에는 잠겨 있고, 풀어서 고치면 화면·기록·고객용 HTML 에 반영된다
+  // 수치 고치기 — 잠금 없이 본문의 수치를 눌러 바로 고치면 화면·기록·고객용 HTML 에 반영된다
   const fs = require('fs');
   const live = () => studio.frames().find(item => item !== studio.mainFrame());
-  const cited = 'input[aria-label="우리 사이트 인용률 당월"]';
-  assert.strictEqual(await studio.locator('.numbers input').count(), 0);
-  await studio.locator('button', { hasText: '수치 잠금 풀기' }).click();
-  assert.strictEqual(await studio.locator(cited).inputValue(), '18.36');
-  await studio.locator(cited).fill('abc');
-  await studio.locator(cited).press('Enter');
-  assert.strictEqual(await studio.locator(cited).inputValue(), '18.36');                    // 숫자가 아니면 받지 않는다
-  await studio.locator(cited).fill('19.1');
-  await studio.locator(cited).press('Enter');
+  const cited = () => live().locator('#metrics [data-num][data-label="우리 사이트 인용률"][data-column="2"]');
+  assert.strictEqual(await studio.locator('aside input').count(), 0);                       // 왼쪽 입력칸은 없다
+  assert.strictEqual(await cited().innerText(), '18.4%');
+  await cited().click();
+  assert.strictEqual(await cited().innerText(), '18.36');                                   // 누르면 반올림 전 값
+  await studio.keyboard.press('Control+A');
+  await studio.keyboard.type('abc');
+  await studio.keyboard.press('Enter');
+  await studio.waitForTimeout(300);
+  assert.strictEqual(await cited().innerText(), '18.4%');                                   // 숫자가 아니면 받지 않는다
+  assert.doesNotMatch(await studio.locator('aside').innerText(), /사람이 수정/);
+  await cited().click();
+  await studio.keyboard.press('Control+A');
+  await studio.keyboard.type('19.1');
+  await studio.keyboard.press('Enter');
   await studio.waitForTimeout(600);
   assert.match(await live().locator('#metrics').innerText(), /19\.1/);
   assert.doesNotMatch(await live().locator('#metrics').innerText(), /18\.4%/);            // 화면은 소수 첫째 자리까지
   assert.match(await studio.locator('aside').innerText(), /18\.36 → 19\.1 \(사람이 수정\)/);
   assert.match(await live().locator('[data-prose="improvement"]').innerText(), /./);          // 문구 편집은 그대로
+  // 그래프의 채널 수치도 본문에서 고친다
+  assert.ok(await live().locator('#comparison [data-num]').count() > 0);
+  assert.ok(await live().locator('#competitors [data-num]').count() > 0);
+
+  // 특이사항 — 편집본에는 늘 빈칸으로 나오고, 적었을 때만 고객용에 나온다
+  const remarks = () => live().locator('#remarks');
+  assert.strictEqual(await remarks().innerText(), '');
+  await remarks().click();
+  await studio.keyboard.type('12월 둘째 주 휴진 일정이 있습니다.');
+  await live().locator('#report-title').click();
   const [exported] = await Promise.all([studio.waitForEvent('download'), studio.locator('button', { hasText: '고객용 HTML 저장' }).click()]);
   const clientFile = path.join(dir, 'corrected-client.html');
   await exported.saveAs(clientFile);
   const clientHtml = fs.readFileSync(clientFile, 'utf8');
   assert.match(clientHtml, /19\.1/);
-  assert.doesNotMatch(clientHtml, /사람이 수정|overrides|수치 고치기/);
+  assert.doesNotMatch(clientHtml, /사람이 수정|overrides|고친 수치|contenteditable/);
+  const corrected = await open('corrected-client.html');
+  assert.strictEqual(await corrected.locator('#remarks').innerText(), '12월 둘째 주 휴진 일정이 있습니다.');
+  assert.strictEqual(await corrected.locator('[data-num], .edit-only').count(), 0);
+  const plain = await open('full.html');
+  assert.strictEqual(await plain.locator('#remarks-panel').count(), 0);                       // 비어 있으면 고객용에 칸이 없다
   const [saved] = await Promise.all([studio.waitForEvent('download'), studio.locator('button', { hasText: '편집본 저장' }).click()]);
   await saved.saveAs(path.join(dir, 'corrected-studio.html'));                               // 파이썬 쪽에서 이어서 확인
   await studio.locator('button', { hasText: '원래 값으로' }).click();

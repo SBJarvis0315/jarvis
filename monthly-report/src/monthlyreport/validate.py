@@ -329,6 +329,9 @@ def validate(work: Any) -> Result:
             strange = unknown_numbers(text, known)
             if strange:
                 result.reviews.append(f"‘{label}’에 자료에서 확인되지 않는 숫자가 있습니다: {', '.join(strange)}")
+    words = internal_words(str(data.get("remarks", "")))
+    if words:
+        result.reviews.append(f"‘특이사항’에 내부용 표현이 있습니다: {', '.join(words)}")
     if not tables.parse("plans", data.get("plans", "")):
         result.reviews.append("개선 계획이 비어 있습니다.")
     if not data.get("search", "").strip() and data.get("searchNote", "").strip():

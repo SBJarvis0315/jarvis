@@ -108,7 +108,7 @@ def build(data: dict[str, str]) -> dict[str, Any]:
     report: dict[str, Any] = {
         "client": data["client"].strip(), "year": year, "month": month,
         "previousMonth": 12 if month == 1 else month - 1, "nextMonth": 1 if month == 12 else month + 1,
-        "summary": summary, "plans": plans, "aiMetrics": metrics,
+        "summary": summary, "plans": plans, "remarks": str(data.get("remarks", "")).strip(), "aiMetrics": metrics,
         "newQuestions": [[topic, questions] for topic, questions in newly.items()],
         "channels": pairs("channels"), "categories": pairs("categories"),
         "competitors": pairs("competitors", percent=True),

@@ -553,7 +553,9 @@ def test_web_questions_must_not_lead_or_copy_kpi():
 
     kpi = ["수원에서 산부인과 추천해줘"]
     jobs = web_source.plan(["수원 산부인과 어디가 좋아?", "Gemini: 수원 난임 병원 알려줘"], "쉬즈메디병원", "shesmedi.co.kr", kpi)
-    assert [job["service"] for job in jobs] == ["ChatGPT", "Gemini"]
+    # 서비스를 적지 않은 앞의 두 질문은 ChatGPT 와 Gemini 양쪽에, ChatGPT 를 먼저 묻습니다.
+    assert [(job["service"], job["question"]) for job in jobs] == [
+        ("ChatGPT", "수원 산부인과 어디가 좋아?"), ("Gemini", "수원 산부인과 어디가 좋아?"), ("Gemini", "수원 난임 병원 알려줘")]
     for bad in ("쉬즈메디병원 어때?", "쉬즈메디 후기 알려줘", "shesmedi.co.kr 어떤 병원이야?", "수원에서 산부인과 추천해줘"):
         with pytest.raises(web_source.WebQuestionError):
             web_source.plan([bad], "쉬즈메디병원", "shesmedi.co.kr", kpi)
@@ -567,14 +569,14 @@ def test_web_capture_keeps_only_confirmed_screens(tmp_path, monkeypatch):
     def fake_run(command, env, **kwargs):
         jobs = json.loads(env["JOBS"])
         (tmp_path / "web-capture-2.jpg").write_bytes(b"jpg")
-        lines = ["SKIP " + json.dumps({"file": jobs[0]["file"], "reason": "답변에 브랜드 언급이나 자사 인용이 없습니다."}),
+        lines = ["SKIP " + json.dumps({"file": jobs[0]["file"], "reason": "ChatGPT 가 로그인을 요구합니다."}),
                  "SHOT " + json.dumps({"file": jobs[1]["file"], "mentioned": True, "cited": ""})]
         return type("Run", (), {"stdout": "\n".join(lines)})()
 
     monkeypatch.setattr(web_source.subprocess, "run", fake_run)
-    jobs = web_source.plan(["질문 하나", "질문 둘"], "쉬즈메디병원", "shesmedi.co.kr", [])
+    jobs = web_source.plan(["ChatGPT: 질문 하나", "Gemini: 질문 둘"], "쉬즈메디병원", "shesmedi.co.kr", [])
     evidence, notes = web_source.capture(jobs, "쉬즈메디병원", "shesmedi.co.kr", tmp_path, today=day(2026, 12, 4))
-    assert notes == [] and len(evidence) == 1
+    assert len(evidence) == 1 and "ChatGPT 화면은 넣지 못했습니다" in notes[0]  # 빠진 이유를 알려 줍니다.
     assert evidence[0] == {"channel": "Gemini", "question": "질문 둘", "date": "2026-12-04",
                            "image": "web-capture-2.jpg", "mentioned": True, "cited_url": ""}
 

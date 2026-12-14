@@ -14,10 +14,13 @@ const SERVICES = {
   const { BRAND, DOMAIN } = process.env;
   const jobs = JSON.parse(process.env.JOBS || '[]');
   const browser = await chromium.launch();
+  const blocked = new Set();  // 로그인 없이는 더 못 쓰게 막힌 서비스는 남은 질문을 바로 건너뜁니다.
+  const LOGIN_WALL = /계속하려면 로그인|Log in to continue|로그인하여 계속/;
   for (const job of jobs) {
     const skip = reason => console.log('SKIP ' + JSON.stringify({ file: job.file, reason }));
     const service = SERVICES[job.service];
     if (!service) { skip('지원하지 않는 서비스입니다.'); continue; }
+    if (blocked.has(job.service)) { skip(`${job.service} 가 로그인을 요구합니다(로그인 없이 쓸 수 있는 횟수를 넘겼습니다).`); continue; }
     // 질문마다 새 창(이전 대화·로그인 정보 없음)
     const context = await browser.newContext({
       locale: 'ko-KR', timezoneId: 'Asia/Seoul', viewport: { width: 1180, height: 1000 }, deviceScaleFactor: 2,
@@ -39,10 +42,13 @@ const SERVICES = {
       for (let i = 0; i < 60 && still < 4; i++) {
         await page.waitForTimeout(2000);
         if (i === 5 && !(await page.locator(service.answer).count())) answer = page.locator('main').last();
+        if (i >= 2 && i <= 6 && LOGIN_WALL.test(await page.locator('body').innerText().catch(() => ''))
+            && !(await page.locator(service.answer).count())) { blocked.add(job.service); break; }
         text = await answer.innerText({ timeout: 1000 }).catch(() => '');
         if (text.length > job.question.length + 200 && text.length === last) still++; else still = 0;
         last = text.length;
       }
+      if (blocked.has(job.service)) { skip(`${job.service} 가 로그인을 요구합니다(로그인 없이 쓸 수 있는 횟수를 넘겼습니다).`); continue; }
       if (still < 4) { skip('답변이 끝나지 않았거나 로그인·확인 절차에 막혔습니다.'); continue; }
 
       const mentioned = Boolean(BRAND) && text.includes(BRAND);

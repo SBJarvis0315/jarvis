@@ -17,6 +17,9 @@ const rankChange = (previous, current) => {
 };
 const table = (headers, rows) => `<div class="table-wrap"><table><thead><tr>${headers.map(item => `<th scope="col">${escape(item)}</th>`).join('')}</tr></thead><tbody>${rows.map(row => `<tr><th scope="row">${escape(row[0])}</th>${row.slice(1).map(value => `<td>${escape(value)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
 const terms = report.terms;
+// 편집본에서만 수치를 본문에서 바로 고칠 수 있게 표시합니다. 고객용 HTML 에는 아무 흔적도 남지 않습니다.
+const num = (field, label, column, raw, shown) => !report.editing ? escape(shown)
+  : `<span data-num data-field="${escape(field)}" data-label="${escape(label)}" data-column="${column}" data-raw="${escape(raw ?? '')}" data-shown="${escape(shown)}">${escape(shown)}</span>`;
 const monthHeaders = [report.previousMonth + '월', report.month + '월'];
 
 put('report-client', report.client);
@@ -27,7 +30,10 @@ document.title = outputTitle;
 render('readout', report.summary.map(([title, description, field]) => `<article><strong>${escape(title)}</strong><p data-prose="${escape(field ?? '')}">${escape(description)}</p></article>`).join(''));
 render('metrics', report.aiMetrics.map(([title, previous, current, caption, type]) => {
   const isRank = type === 'rank';
-  const value = isRank ? current + '위' : percent(current);
+  const value = num('metrics', title, 2, current, isRank ? current + '위' : percent(current));
+  const before = num('metrics', title, 1, previous, previous == null ? '—' : isRank ? previous + '위' : percent(previous));
+  const notes = caption.map((line, i) => `<small>${caption.length === 1 && i === 0 ? num('metrics', title, 3, line, line) : escape(line)}</small>`).join('');
+  const editingBefore = report.editing ? `<small class="edit-only">전월 ${before}</small>` : '';
   // 표시값(소수 첫째 자리)으로 반올림했을 때 같으면 화살표도 붙이지 않습니다.
   const moved = previous == null ? 0 : isRank ? previous - current : Math.round((current - previous) * 10) / 10;
   const trend = !moved ? 'steady' : moved > 0 ? 'up' : 'down';
@@ -38,11 +44,11 @@ render('metrics', report.aiMetrics.map(([title, previous, current, caption, type
       <div class="coverage-chart" style="--coverage:${current}%">
         <div class="coverage-ring" aria-hidden="true"></div><strong>${value}</strong>
       </div>
-      ${caption.map(line => `<small>${escape(line)}</small>`).join('')}
-      <div class="coverage-comparison"><small>전월 ${previous == null ? "—" : percent(previous)}</small><div class="delta ${trend}">${change}${arrow}</div></div>
+      ${notes}
+      <div class="coverage-comparison"><small>전월 ${before}</small><div class="delta ${trend}">${change}${arrow}</div></div>
     </article>`;
   }
-  return `<article class="card"><h3>${escape(title)}</h3><strong>${value}</strong><div class="delta ${trend}">${change}${arrow}</div>${caption.map(line => `<small>${escape(line)}</small>`).join('')}</article>`;
+  return `<article class="card"><h3>${escape(title)}</h3><strong>${value}</strong><div class="delta ${trend}">${change}${arrow}</div>${editingBefore}${notes}</article>`;
 }).join(''));
 const newQuestionCount = report.newQuestions.reduce((total, [, questions]) => total + questions.length, 0);
 render('new-questions', `<h3>이번 달 새로 노출된 질문 <strong>${newQuestionCount}개</strong></h3>
@@ -59,7 +65,7 @@ function draw(mode) {
     const moved = previous == null ? 0 : Math.round((current - previous) * 10) / 10;
     const trend = !moved ? 'steady' : moved > 0 ? 'up' : 'down';
     const change = previous == null ? '—' : percentageChange(previous, current).replace('전월 대비 ', '');
-    return `<div class="chart-row"><div class="chart-label"><span>${escape(name)}</span><span>${previous == null ? "—" : percent(previous)} → ${percent(current)}</span><span class="row-change ${trend}">${change}</span></div><div class="tracks" aria-hidden="true"><div class="track"><i style="width:${previous ?? 0}%"></i></div><div class="track"><i style="width:${current}%"></i></div></div></div>`;
+    return `<div class="chart-row"><div class="chart-label"><span>${escape(name)}</span><span>${num(mode, name, 1, previous, previous == null ? "—" : percent(previous))} → ${num(mode, name, 2, current, percent(current))}</span><span class="row-change ${trend}">${change}</span></div><div class="tracks" aria-hidden="true"><div class="track"><i style="width:${previous ?? 0}%"></i></div><div class="track"><i style="width:${current}%"></i></div></div></div>`;
   }).join(''));
 }
 const intersection = new IntersectionObserver(entries => {
@@ -92,7 +98,7 @@ function showCapture(title, source, description) {
 }
 const competitorScale = Math.max(10, ...report.competitors.map(([, , current]) => Math.ceil(parseFloat(current) / 5) * 5));
 const competitorBars = report.competitors.map(([name, previous, current], index) => `<div class="competitor ${index === 0 ? 'own' : ''}">
-  <div class="chart-label"><span>${escape(name)}</span><span>${escape(previous)} → ${escape(current)}</span></div>
+  <div class="chart-label"><span>${escape(name)}</span><span>${num('competitors', name, 1, parseFloat(previous), previous)} → ${num('competitors', name, 2, parseFloat(current), current)}</span></div>
   <div class="tracks" aria-hidden="true"><div class="track"><i style="width:${parseFloat(previous) / competitorScale * 100}%"></i></div><div class="track"><i style="width:${parseFloat(current) / competitorScale * 100}%"></i></div></div>
 </div>`).join('');
 render('competitors', `<h3>${escape(terms.competitorsTitle)}</h3><div class="legend">${$('legend').innerHTML}</div><div class="chart-visible">${competitorBars}</div>`);
@@ -183,6 +189,8 @@ if (analytics) {
 }
 put('plan-title', report.nextMonth + '월 개선 계획');
 render('plans', report.plans.map(([title, content, measure], i) => `<article><h3 data-prose="plan-${i}-0">${escape(title)}</h3><p data-prose="plan-${i}-1">${escape(content)}</p><small><b>확인할 지표</b><br><span data-prose="plan-${i}-2">${escape(measure)}</span></small></article>`).join(''));
+// 특이사항: 기획 매니저가 편집본에서 적었을 때만 고객용에 나옵니다.
+if (report.remarks || report.editing) put('remarks', report.remarks ?? ''); else $('remarks-panel').remove();
 put('publication-summary', `${report.month}월 발행 콘텐츠`);
 put('upcoming-summary', `${report.nextMonth}월 발행 예정 콘텐츠`);
 const contentGroups = [['롱폼', 'long'], ['숏폼', 'short']];

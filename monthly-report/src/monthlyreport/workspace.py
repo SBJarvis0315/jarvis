@@ -175,6 +175,8 @@ def assemble(client: str, period: str) -> tuple[dict[str, Any], Path]:
             before, original = old.get("data", {}).get(name, ""), old.get("draft", {}).get(name, "")
             if before != original and name not in forced:
                 data[name] = before
+        if old.get("data", {}).get("remarks"):  # 특이사항은 사람만 쓰는 칸입니다.
+            data["remarks"] = old["data"]["remarks"]
     overrides: list[dict[str, Any]] = []
     if previous.exists():  # 사람이 고친 수치도 남깁니다. 새로 읽은 값이 달라졌으면 알려 줍니다.
         overrides, notes = apply_overrides(data, old.get("overrides", []))
