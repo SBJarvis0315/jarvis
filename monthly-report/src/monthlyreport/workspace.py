@@ -74,9 +74,9 @@ def data_url(path: Path) -> str:
 
 
 def _evidence(items: list[dict[str, Any]], base: Path) -> tuple[str, dict[str, str]]:
-    """실제 답변 화면 캡처만 받습니다. 최대 3장."""
+    """실제 답변 화면 캡처만 받습니다. 자동 수집분은 3장까지."""
     rows, assets = [], {}
-    for item in items[:3]:
+    for item in items[:tables.AUTO_EVIDENCE]:
         image = (base / str(item["image"])).resolve()
         assets[image.name] = data_url(image)
         rows.append([item["channel"], item["question"], item["date"], image.name,

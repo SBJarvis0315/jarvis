@@ -102,7 +102,7 @@ def build(data: dict[str, str]) -> dict[str, Any]:
         evidence[key] = [
             {"platform": row[0], "question": row[1], "observedOn": row[2], "image": row[3],
              "mentioned": row[4] == "1", "citedUrl": (row[5] if len(row) > 5 and row[5] else None)}
-            for row in rows[field][:3]
+            for row in rows[field][:tables.EVIDENCE_LIMIT[field]]
         ]
 
     report: dict[str, Any] = {

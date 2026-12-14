@@ -111,11 +111,11 @@ const webSlides = webEvidence;
 const sohaNote = '더 많은 답변은 <a href="https://www.soha-ai.com/login" target="_blank" rel="noopener noreferrer">소하 AI</a>에서 확인할 수 있습니다.';
 const webNote = 'AI 서비스에서 직접 확인한 답변 중 일부를 캡처했습니다.';
 const galleries = [
-  ['Soha 노출 사례', sohaNote, report.sohaEvidence ?? []],
-  ['AI 웹 답변', webNote, webSlides],
+  ['Soha 노출 사례', sohaNote, report.sohaEvidence ?? [], 3],
+  ['AI 웹 답변', webNote, webSlides, 10],
 ];
-render('ai-evidence', galleries.filter(([, , items]) => items.length).map(([heading, note, items]) => {
-  const slides = items.slice(0, 3);
+render('ai-evidence', galleries.filter(([, , items]) => items.length).map(([heading, note, items, limit]) => {
+  const slides = items.slice(0, limit);
   return `<section class="panel evidence-panel" aria-label="${heading}">
     <div class="panel-head"><h3>${heading}</h3></div>
     <p class="note">${note}</p>

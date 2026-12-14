@@ -12,6 +12,10 @@ from __future__ import annotations
 import re
 from datetime import date
 
+#: 캡처 장수 상한. 자동 수집은 3장까지이고, AI 웹 답변은 기획 매니저가 편집본에서 더 넣을 수 있습니다.
+EVIDENCE_LIMIT = {"soha": 3, "web": 10}
+AUTO_EVIDENCE = 3
+
 #: 표 필드 → (최소 열, 최대 열)
 COLUMNS: dict[str, tuple[int, int]] = {
     "metrics": (3, 4),
