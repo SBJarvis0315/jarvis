@@ -105,4 +105,4 @@ def capture(jobs: list[dict[str, str]], brand: str, domain: str, folder: Path,
         return evidence, notes
     reason = reasons[0] if reasons else "화면을 열지 못했습니다."
     return [], [f"AI 웹 답변: 질문 {len(jobs)}개 중 브랜드가 확인된 답변 화면이 없습니다({reason}). "
-                "이 칸 없이 만들었습니다(옆 칸이 넓게 나옵니다). 필요하면 편집본의 ‘캡처 넣기’로 직접 넣어 주세요."]
+                "이 칸 없이 만들었습니다(옆 칸이 넓게 나옵니다). 필요하면 초안의 ‘캡처 넣기’로 직접 넣어 주세요."]

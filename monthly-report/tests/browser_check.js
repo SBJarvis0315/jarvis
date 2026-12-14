@@ -154,11 +154,24 @@ const assert = require('assert');
   assert.strictEqual(await corrected.locator('#upcoming-lists [data-prose]').count(), 0);
   assert.match(await corrected.locator('.evidence-panel[aria-label="AI 웹 답변"]').innerHTML(), /근처에서 진료 잘 보는 곳 알려줘/);
   assert.match(clientHtml, /manual-web-\d+\.jpg/);
+  // 고객용 리포트에는 PDF 버튼이 없고, 초안 화면의 ‘고객용 PDF 저장’이 고객용 화면을 인쇄 창으로 보낸다
+  assert.doesNotMatch(clientHtml, /PDF로 저장|id="print"/);
+  assert.strictEqual(await corrected.locator('header button').count(), 0);
+  assert.strictEqual(await studio.locator('.bar small').innerText(), '초안 · 내부용');
+  await studio.addInitScript(() => { window.print = () => { window.printed = true; }; });   // 인쇄 창 대신 호출만 기록
+  await studio.locator('button', { hasText: '고객용 PDF 저장' }).click();
+  const sheet = studio.frameLocator('iframe[title="고객용 PDF"]');
+  await studio.waitForTimeout(1500);
+  assert.strictEqual(await sheet.locator('body').evaluate(() => window.printed), true);
+  assert.strictEqual(await studio.title(), (await corrected.title()));                       // PDF 파일 이름은 고객용 제목
+  assert.match(await sheet.locator('#report-title').innerText(), /월간 리포트/);
+  assert.strictEqual(await sheet.locator('[data-num], .edit-only, [contenteditable]').count(), 0);
+  assert.match(await sheet.locator('#remarks').innerText(), /휴진 일정/);
   assert.strictEqual(await corrected.locator('.evidence-panel[aria-label="AI 웹 답변"] figure').count(), 4);
   assert.match(await corrected.locator('.evidence-panel[aria-label="AI 웹 답변"] .evidence-navigation').innerText(), /1 \/ 4/);
   const plain = await open('full.html');
   assert.strictEqual(await plain.locator('#remarks-panel').count(), 0);                       // 비어 있으면 고객용에 칸이 없다
-  const [saved] = await Promise.all([studio.waitForEvent('download'), studio.locator('button', { hasText: '편집본 저장' }).click()]);
+  const [saved] = await Promise.all([studio.waitForEvent('download'), studio.locator('button', { hasText: '초안 저장' }).click()]);
   await saved.saveAs(path.join(dir, 'corrected-studio.html'));                               // 파이썬 쪽에서 이어서 확인
   await studio.locator('button', { hasText: '원래 값으로' }).click();
   await studio.waitForTimeout(600);

@@ -217,7 +217,6 @@ render('upcoming-lists', upcomingShown.length ? `<div class="grid publication-gr
       <p class="note" data-prose="up-note-${escape(label)}">${escape(note)}</p></div>`
   : `<div><h3>${escape(label)} ${count}건</h3>${titles.length ? `<ul>${titles.map(title => `<li>${escape(title)}</li>`).join('')}</ul>` : ''}${note ? `<p class="note">${escape(note)}</p>` : ''}</div>`
 ).join('')}</div>` : '<p class="note">추후 공유 예정</p>');
-$('print').addEventListener('click', () => window.print());
 
 
 if (!report.search) $('gsc').closest('article').remove();

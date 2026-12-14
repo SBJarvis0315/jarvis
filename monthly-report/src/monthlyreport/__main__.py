@@ -207,7 +207,7 @@ def main(argv: list[str] | None = None) -> int:
             result = validate.validate(work)
             name = tables.output_name(work["data"]["client"], args.period)
             (folder / "work.json").write_text(json.dumps(work, ensure_ascii=False), encoding="utf-8")
-            studio = folder / f"{name} (편집본).html"
+            studio = folder / f"{name} (초안).html"
             studio.write_text(render.studio_html(work), encoding="utf-8")
             return _report(result, {"studio": str(studio), "work": str(folder / "work.json")})
 
@@ -227,7 +227,7 @@ def main(argv: list[str] | None = None) -> int:
         name = tables.output_name(work["data"]["client"], work["data"]["period"])
         args.out.mkdir(parents=True, exist_ok=True)
         if args.command == "studio":
-            target = args.out / f"{name} (편집본).html"
+            target = args.out / f"{name} (초안).html"
             target.write_text(render.studio_html(work), encoding="utf-8")
         else:
             target = args.out / f"{name}.html"
