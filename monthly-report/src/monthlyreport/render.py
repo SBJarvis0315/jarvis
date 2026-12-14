@@ -12,7 +12,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from . import model, validate
+from . import model, tables, validate
 
 WEB = Path(__file__).resolve().parents[2] / "web"
 MARKER = "<!-- REPORT_SCRIPT -->"
@@ -62,6 +62,8 @@ def studio_html(work: dict[str, Any]) -> str:
         "review": {"status": result.status, "fails": result.fails, "reviews": result.reviews},
         "known": validate.known_numbers(data),
         "internalWords": list(validate.INTERNAL_WORDS),
+        "planKinds": list(tables.PLAN_KINDS),
+        "contentTypes": list(tables.CONTENT_TYPES),
         "leakPatterns": [list(item) for item in validate.LEAK_PATTERNS],
         "editable": {"fields": workspace_fields(), "columns": {"1": "전월", "2": "당월", "3": "설명"}},
     }

@@ -77,12 +77,18 @@ def _row_error(field_name: str, cells: list[str], assets: dict[str, str], seen: 
     first = cells[0]
     if field_name in ("published", "upcoming"):
         if first not in tables.CONTENT_TYPES or not cells[1]:
-            return "첫 열은 롱폼 또는 숏폼, 둘째 열은 전체 제목이어야 합니다."
+            return "첫 열은 롱폼·숏폼·네이버 중 하나, 둘째 열은 전체 제목이어야 합니다."
         if field_name == "published":
             if not public_url(cells[2]):
                 return "셋째 열에 공개 게시물 URL이 필요합니다."
             if len(cells) == 5 and cells[4] and cells[4] not in assets:
                 return "순위 캡처 파일이 assets에 없습니다."
+    elif field_name == "upcomingPlan":
+        if first not in tables.PLAN_KINDS or first in seen:
+            return "첫 열은 발행 유형(한 번씩만), 둘째 열은 건수여야 합니다."
+        seen.add(first)
+        if cells[1] and not cells[1].isdigit():
+            return "발행 예정 건수는 0 이상의 정수여야 합니다."
     elif field_name == "metrics":
         if first in seen:
             return f"‘{first}’ 행이 두 번 들어갔습니다. 지표마다 정확히 한 행만 넣습니다."
@@ -173,6 +179,9 @@ def known_numbers(data: dict[str, str]) -> list[float]:
         known.add(len(rows))
         for kind in tables.CONTENT_TYPES:
             known.add(sum(row[0] == kind for row in rows))
+    for row in tables.parse("upcomingPlan", data.get("upcomingPlan", "")):
+        for cell in row[1:]:
+            add(cell)
     try:
         year, month = tables.split_period(data.get("period", ""))
         known.update({year, month, 12 if month == 1 else month - 1, 1 if month == 12 else month + 1})
@@ -303,8 +312,11 @@ def validate(work: Any) -> Result:
     # ── 소하 수치가 있으면 두 증빙 영역은 필수입니다 ──
     if data.get("metrics", "").strip():
         for field_name, label in (("soha", "Soha 노출 사례"), ("web", "AI 웹 답변")):
-            if not tables.parse(field_name, data.get(field_name, "")):
-                result.reviews.append(f"필수 영역 ‘{label}’에 실제 답변 캡처가 없습니다. 다시 수집하거나 캡처를 넣어 주세요.")
+            if tables.parse(field_name, data.get(field_name, "")):
+                continue
+            if any(str(item).startswith(label + ":") for item in warnings):
+                continue  # 수집할 때 남긴 사유가 이미 있습니다.
+            result.reviews.append(f"‘{label}’에 실제 답변 캡처가 없어 그 칸 없이 만들었습니다. 필요하면 캡처를 넣어 주세요.")
 
     # ── 자료가 전혀 없으면 완료가 아닙니다 ──
     if not any(data.get(name, "").strip() for name in ("metrics", "prompts", "search", "ga", "gaChannels", "published")):
@@ -332,6 +344,9 @@ def validate(work: Any) -> Result:
     words = internal_words(str(data.get("remarks", "")))
     if words:
         result.reviews.append(f"‘특이사항’에 내부용 표현이 있습니다: {', '.join(words)}")
+    words = internal_words(data.get("upcomingPlan", "") + "\n" + data.get("upcoming", ""))
+    if words:
+        result.reviews.append(f"‘발행 예정 콘텐츠’에 내부용 표현이 있습니다: {', '.join(words)}")
     if not tables.parse("plans", data.get("plans", "")):
         result.reviews.append("개선 계획이 비어 있습니다.")
     if not data.get("search", "").strip() and data.get("searchNote", "").strip():

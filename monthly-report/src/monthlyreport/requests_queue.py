@@ -106,7 +106,8 @@ def pending(notion: Client) -> list[dict[str, Any]]:
         if not item["client"]:
             item["error"] = "고객사 이름이 비어 있습니다."
         out.append(item)
-    return out
+    # 팀원이 기다리는 '다시 생성'을 먼저 처리합니다(같은 상태끼리는 표의 순서 그대로).
+    return sorted(out, key=lambda item: item["status"] != "다시 생성")
 
 
 def update(notion: Client, row: str, **props: Any) -> None:

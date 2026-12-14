@@ -20,6 +20,10 @@ def _has_playwright() -> bool:
 
 @pytest.mark.skipif(not _has_playwright(), reason="node 와 playwright 가 필요합니다")
 def test_reports_in_a_real_browser(full_work, tmp_path):
+    # 네이버를 발행하는 고객사: 발행 글이 있고, 다음 달 네이버는 기획 전이라 고정 건수와 안내 문구만 있습니다.
+    full_work["data"]["published"] += "\n네이버\t네이버 글\thttps://blog.naver.com/example/1\t블로그탭 3위"
+    full_work["data"]["upcomingPlan"] = f"롱폼\t8\t나머지 7건은 {tables.UNPLANNED_NOTE}\n네이버\t4\t{tables.UNPLANNED_NOTE}"
+    assert validate.validate(full_work).status != "FAIL"
     (tmp_path / "full.html").write_text(render.client_html(full_work), encoding="utf-8")
     (tmp_path / "studio.html").write_text(render.studio_html(full_work), encoding="utf-8")
 
@@ -48,6 +52,11 @@ def test_reports_in_a_real_browser(full_work, tmp_path):
     assert row[2] == "19.1"
     # 사람이 넣은 캡처와 특이사항도 편집본에 남고, 검사를 통과하는 형식입니다.
     assert work["manualWeb"] is True and work["data"]["remarks"]
+    # 발행 예정에서 고친 건수·글 목록·안내 문구도 남습니다.
+    assert work["manualUpcoming"] is True
+    plan = {row[0]: row for row in tables.parse("upcomingPlan", work["data"]["upcomingPlan"])}
+    assert plan["네이버"][1] == "6" and plan["숏폼"][2] == "주제는 곧 공유드립니다."
+    assert ["네이버", "네이버 새 글"] in tables.parse("upcoming", work["data"]["upcoming"])
     manual = [cells for cells in tables.parse("web", work["data"]["web"]) if cells[3].startswith("manual-web-")]
     assert len(manual) == 1 and manual[0][0] == "ChatGPT" and manual[0][3] in work["assets"]
     assert not validate.validate(work).fails

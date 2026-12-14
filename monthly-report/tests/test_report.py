@@ -6,7 +6,7 @@ import json
 import pytest
 
 from conftest import OWN, analysis
-from monthlyreport import googlemath, model, render, sohamath, tables, validate, workspace
+from monthlyreport import googlemath, model, notion_source, render, sohamath, tables, validate, workspace
 from monthlyreport.notion_source import work_month
 
 
@@ -35,7 +35,7 @@ def test_t06_counts_survive_round_trip(archived):
     bindings = model.build(back["data"])
     published = bindings["publishedPosts"]
     assert (len(published["long"]), len(published["short"])) == (6, 20)
-    assert (len(bindings["upcomingPosts"]["long"]), len(bindings["upcomingPosts"]["short"])) == (6, 20)
+    assert [(row[0], row[1], len(row[2])) for row in bindings["upcomingPosts"]] == [("롱폼", 6, 6), ("숏폼", 20, 20)]
     assert len(model.used_images(bindings)) == 19
     assert "시험관 시술 과정 | 인공수정과의 차이와 내 상황에 맞는 선택 기준" in [row[0] for row in published["long"]]
 
@@ -582,7 +582,7 @@ def test_web_capture_keeps_only_confirmed_screens(tmp_path, monkeypatch):
 
     monkeypatch.setattr(web_source.subprocess, "run", lambda *a, **k: type("Run", (), {"stdout": ""})())
     evidence, notes = web_source.capture(jobs, "쉬즈메디병원", "shesmedi.co.kr", tmp_path)
-    assert evidence == [] and "필수 영역" in notes[0]  # 못 찍으면 지어내지 않고 사유만 남깁니다.
+    assert evidence == [] and "이 칸 없이" in notes[0]  # 못 찍으면 지어내지 않고 사유만 남깁니다.
 
 
 def test_missing_evidence_areas_need_review(full_work):
@@ -614,3 +614,46 @@ def test_manual_captures_and_remarks_survive_regeneration(tmp_path, monkeypatch)
     assert again["assets"]["manual-web-1.jpg"].endswith("BBBB") and again["manualWeb"] is True
     assert again["data"]["remarks"] == "12월 둘째 주 휴진"
     assert not any(note.startswith("AI 웹 답변:") for note in again["warnings"])
+
+
+def test_quota_lines_and_unplanned_kinds():
+    text = ("롱폼 콘텐츠 : 월 8건\n숏폼 콘텐츠 : 월 20건 (눈성형 용어백과 - 팀에서 자동화 제작)\n"
+            "네이버 OSMU : 월 4건 (서비스 개념)\n네이버 UGC :\n뉴스레터 :")
+    quota = notion_source.parse_quota(text)
+    assert quota == {"롱폼": 8, "숏폼": 20, "네이버": 4}
+    rows, notes = notion_source.plan_rows(quota, {"롱폼": 8, "숏폼": 12}, "12월")
+    note = tables.UNPLANNED_NOTE
+    assert rows == [["롱폼", "8", ""], ["숏폼", "20", "나머지 8건은 " + note], ["네이버", "4", note]]
+    assert len(notes) == 2 and all(note.startswith("발행 예정:") for note in notes)
+    # 기본정보를 못 읽으면 플래너의 글 수만 쓰고, 그 사실을 알립니다.
+    rows, notes = notion_source.plan_rows(None, {"롱폼": 3}, "12월")
+    assert rows == [["롱폼", "3", ""]] and "찾지 못해" in notes[0]
+
+
+def test_upcoming_plan_in_bindings_and_regeneration(tmp_path, monkeypatch, full_work):
+    data = full_work["data"]
+    data["upcomingPlan"] = f"롱폼\t8\t\n네이버\t4\t{tables.UNPLANNED_NOTE}\n뉴스레터\t1\t{tables.UNLISTED_NOTE}"
+    assert validate.validate(full_work).status != "FAIL"
+    posts = model.build(data)["upcomingPosts"]
+    counts = [(row[0], row[1], len(row[2])) for row in posts]
+    assert counts == [("롱폼", 8, 1), ("숏폼", 1, 1), ("네이버", 4, 0), ("뉴스레터", 1, 0)]
+    html = render.client_html(full_work)
+    assert tables.UNPLANNED_NOTE in html
+    data["upcomingPlan"] = "롱폼\t여덟\t"
+    assert validate.validate(full_work).status == "FAIL"
+
+    monkeypatch.setattr(workspace, "WORK", tmp_path)
+    monkeypatch.setattr(workspace, "profile", lambda client: {})
+    name, period = "비컴성형외과", "2026-11"
+    source = {"client": name, "period": period, "assets": {}, "warnings": ["발행 예정: 12월 네이버은 플래너에 예정 글이 없어 …"],
+              "data": {"published": "네이버\t글\thttps://blog.naver.com/a/1", "upcoming": "", "upcomingPlan": "네이버\t4\t안내"}}
+    workspace.save_source(name, period, "notion", source)
+    work, _ = workspace.assemble(name, period)
+    assert any(note.startswith("발행 예정:") for note in work["warnings"])
+    work["data"]["upcomingPlan"] = "네이버\t6\t사람이 쓴 안내"
+    work["data"]["upcoming"] = "네이버\t사람이 넣은 글"
+    work["manualUpcoming"] = True
+    workspace.adopt(work)
+    again, _ = workspace.assemble(name, period)
+    assert again["data"]["upcomingPlan"] == "네이버\t6\t사람이 쓴 안내" and again["data"]["upcoming"] == "네이버\t사람이 넣은 글"
+    assert again["manualUpcoming"] is True and not any(note.startswith("발행 예정:") for note in again["warnings"])

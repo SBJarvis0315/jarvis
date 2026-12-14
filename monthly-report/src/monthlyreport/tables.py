@@ -27,10 +27,11 @@ COLUMNS: dict[str, tuple[int, int]] = {
     "web": (5, 6),
     "published": (3, 5),
     "upcoming": (2, 2),
+    "upcomingPlan": (3, 3),
 }
 
 #: 끝 열이 비어도 되는 표 → 꼭 있어야 하는 앞쪽 열 수
-REQUIRED: dict[str, int] = {"search": 3, "ga": 3, "gaChannels": 3, "prompts": 2, "plans": 1}
+REQUIRED: dict[str, int] = {"search": 3, "ga": 3, "gaChannels": 3, "prompts": 2, "plans": 1, "upcomingPlan": 1}
 
 PROSE_FIELDS = ("achievement", "improvement", "next")
 NOTE_FIELDS = ("searchNote", "gaNote")
@@ -40,7 +41,11 @@ INTERNAL_FIELDS = ("searchSource", "gaSource", "sohaSource", "industry")
 SOHA_FIELDS = ("metrics", "prompts", "channels", "categories", "competitors", "soha")
 METRIC_NAMES = ("질문 커버리지율", "브랜드 점유율", "브랜드 언급률", "우리 사이트 인용률", "브랜드 순위")
 CITATION_KPI = "우리 사이트 인용률"
-CONTENT_TYPES = ("롱폼", "숏폼")
+CONTENT_TYPES = ("롱폼", "숏폼", "네이버")
+#: 익월 발행 예정에 적는 유형. 뒤의 둘은 플래너에 글 목록이 없어 건수와 안내 문구만 나옵니다.
+PLAN_KINDS = (*CONTENT_TYPES, "네이버 UGC", "뉴스레터")
+UNPLANNED_NOTE = "로드맵의 주력 분야와 아직 노출되지 않은 주제를 중심으로 구성해 발행할 예정입니다."
+UNLISTED_NOTE = "세부 주제는 확정되는 대로 공유드리겠습니다."
 
 EMPTY = ("", "—")
 
