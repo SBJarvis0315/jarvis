@@ -68,6 +68,12 @@ function bindings(editing) {
   result.report.plans = planRows().map(row => row.map(cell => cell.trim())).filter(row => row.some(Boolean));
   if (editing) result.report.plans.push(['', '', '']);
   result.report.remarks = (data.remarks ?? '').trim();
+  // 발행 예정은 사람이 고칠 수 있어 지금 값으로 다시 만듭니다. 편집 화면에는 비어 있는 유형도 보여 줍니다.
+  result.upcomingPosts = KINDS.map(kind => {
+    const titles = upcomingTitles(kind);
+    const [, count, note] = planOf(kind);
+    return [kind, /^\d+$/.test(count.trim()) ? Number(count) : titles.length, titles, note.trim()];
+  }).filter(([, count, titles, note]) => editing || count || titles.length || note);
   if (editing) result.report.editing = true;
   // AI 웹 답변은 사람이 넣고 뺄 수 있어 지금 목록으로 다시 만듭니다. 쓰지 않는 이미지는 고객용에 넣지 않습니다.
   const web = webRows();
@@ -94,7 +100,7 @@ function inlineEditing(startY) {
     setTimeout(() => { ticking = false; parent.postMessage({ kind: 'leadgen-scroll', y: scrollY }, '*'); }, 150);
   }, { passive: true });
   const style = document.createElement('style');
-  style.textContent = '[data-prose]{min-height:1.5em;outline:1px dashed #a7bad8;outline-offset:2px;border-radius:3px;white-space:pre-wrap;cursor:text}[data-prose]:focus{outline:2px solid #2554a2}[data-prose]:empty::before{content:"눌러서 입력";color:#61728a;font-weight:400}#remarks:empty::before{content:"고객사에 따로 전할 내용이 있을 때만 적습니다. 비워 두면 고객용 리포트에 이 칸이 나오지 않습니다."}[data-num]{outline:1px dashed #c9a25a;outline-offset:2px;border-radius:3px;cursor:text;min-width:1.2em;display:inline-block}[data-num]:focus{outline:2px solid #b7791f;background:#fff8e6}.edit-only{opacity:.85}@media print{[data-prose],[data-num]{outline:0!important}.edit-only,#remarks-panel:has(#remarks:empty){display:none!important}[data-prose]:empty::before{content:none}.plan-list article:has(h3:empty):has(p:empty){display:none}}';
+  style.textContent = '[data-prose]{min-height:1.5em;outline:1px dashed #a7bad8;outline-offset:2px;border-radius:3px;white-space:pre-wrap;cursor:text}[data-prose]:focus{outline:2px solid #2554a2}[data-prose]:empty::before{content:"눌러서 입력";color:#61728a;font-weight:400}#remarks:empty::before{content:"고객사에 따로 전할 내용이 있을 때만 적습니다. 비워 두면 고객용 리포트에 이 칸이 나오지 않습니다."}[data-prose^="up-count"]{display:inline-block;min-width:1.6em;text-align:center}[data-prose^="up-count"]:empty::before{content:"건수"}[data-prose^="up-titles"]{margin:8px 0;line-height:1.9}[data-prose^="up-titles"]:empty::before{content:"글 제목을 한 줄에 하나씩 적습니다(기획 전이면 비워 둠)"}[data-prose^="up-note"]:empty::before{content:"안내 문구(필요 없으면 비워 둠)"}[data-num]{outline:1px dashed #c9a25a;outline-offset:2px;border-radius:3px;cursor:text;min-width:1.2em;display:inline-block}[data-num]:focus{outline:2px solid #b7791f;background:#fff8e6}.edit-only{opacity:.85}@media print{[data-prose],[data-num]{outline:0!important}.edit-only,#remarks-panel:has(#remarks:empty){display:none!important}[data-prose]:empty::before{content:none}.plan-list article:has(h3:empty):has(p:empty){display:none}.upcoming-kind:has([data-prose^="up-count"]:empty):not(:has([data-prose^="up-titles"]:not(:empty))):not(:has([data-prose^="up-note"]:not(:empty))){display:none}}';
   document.head.append(style);
   const nodes = new Map();
   for (const node of document.querySelectorAll('[data-prose]')) {
@@ -139,12 +145,51 @@ function inlineEditing(startY) {
   });
 }
 
+// ── 익월 발행 예정: 유형별 건수(upcomingPlan 둘째 열)·글 제목(upcoming)·안내 문구(upcomingPlan 셋째 열)
+const KINDS = P.planKinds ?? ['롱폼', '숏폼'];
+const LISTED = P.contentTypes ?? ['롱폼', '숏폼'];
+const UP = /^up-(count|titles|note)-(.+)$/;
+function upcomingRows() {
+  return (data.upcoming ?? '').split(/\r?\n/).filter(line => line.trim()).map(line => line.split('\t')).filter(row => row.length >= 2);
+}
+function upcomingTitles(kind) { return upcomingRows().filter(row => row[0] === kind).map(row => row[1]); }
+function planTable() {
+  return (data.upcomingPlan ?? '').split(/\r?\n/).filter(line => line.trim()).map(line => { const cells = line.split('\t'); return [cells[0], cells[1] ?? '', cells[2] ?? '']; });
+}
+function planOf(kind) { return planTable().find(row => row[0] === kind) ?? [kind, '', '']; }
+function getUpcoming(part, kind) {
+  if (part === 'titles') return upcomingTitles(kind).join('\n');
+  return planOf(kind)[part === 'count' ? 1 : 2];
+}
+function setUpcoming(part, kind, text) {
+  if (!KINDS.includes(kind)) return;
+  if (part === 'titles') {
+    if (!LISTED.includes(kind)) return;
+    const titles = text.split(/\r?\n/).map(line => line.replace(/\t+/g, ' ').trim()).filter(Boolean);
+    const rows = upcomingRows();
+    data.upcoming = LISTED.flatMap(name => name === kind ? titles.map(title => [name, title]) : rows.filter(row => row[0] === name))
+      .map(row => row.join('\t')).join('\n');
+  } else {
+    const rows = planTable();
+    let row = rows.find(item => item[0] === kind);
+    if (!row) rows.push(row = [kind, '', '']);
+    if (part === 'count') row[1] = text.replace(/\D/g, '').slice(0, 3);
+    else row[2] = text.replace(/[\r\n\t]+/g, ' ').trim();
+    data.upcomingPlan = KINDS.flatMap(name => rows.filter(item => item[0] === name && (item[1] || item[2]))).map(item => item.join('\t')).join('\n');
+  }
+  work.manualUpcoming = true;  // 사람이 고친 발행 예정은 다시 생성해도 그대로 둡니다.
+}
+
 function getProse(field) {
+  const up = UP.exec(field);
+  if (up) return getUpcoming(up[1], up[2]);
   const plan = /^plan-(\d+)-([0-2])$/.exec(field);
   if (!plan) return data[field] ?? '';
   return planRows()[Number(plan[1])]?.[Number(plan[2])] ?? '';
 }
 function setProse(field, text) {
+  const up = UP.exec(field);
+  if (up) { setUpcoming(up[1], up[2], text); return; }
   const plan = /^plan-(\d+)-([0-2])$/.exec(field);
   if (!plan) { if (['achievement', 'improvement', 'next', 'remarks'].includes(field)) data[field] = text; return; }
   const rows = planRows();
@@ -157,6 +202,8 @@ function fieldLabel(field) {
   const plan = /^plan-(\d+)-([0-2])$/.exec(field);
   if (plan) return `개선 계획 ${Number(plan[1]) + 1}의 ${['제목', '실행 내용', '확인할 지표'][plan[2]]}`;
   if (field === 'remarks') return '특이사항';
+  const up = UP.exec(field);
+  if (up) return `발행 예정 ${up[2]}의 ${{ count: '건수', titles: '글 목록', note: '안내 문구' }[up[1]]}`;
   return PROSE.find(([name]) => name === field)?.[1] ?? field;
 }
 
@@ -183,9 +230,12 @@ function liveChecks() {
     if (numbers.length) out.push(`‘${label}’에 자료에서 확인되지 않는 숫자가 있습니다: ${numbers.join(', ')}`);
   }
   if (!planRows().some(row => row.some(cell => cell.trim()))) out.push('개선 계획이 비어 있습니다.');
-  if ((data.metrics ?? '').trim() && !webRows().length) out.push('필수 영역 ‘AI 웹 답변’에 캡처가 없습니다. 아래 ‘캡처 넣기’로 넣어 주세요.');
+  if ((data.metrics ?? '').trim() && !webRows().length && !P.review.reviews.some(item => /AI 웹 답변/.test(item)))
+    out.push('‘AI 웹 답변’ 캡처가 없어 그 칸 없이 나옵니다. 필요하면 아래 ‘캡처 넣기’로 넣어 주세요.');
   const remarkWords = P.internalWords.filter(word => (data.remarks ?? '').includes(word));
   if (remarkWords.length) out.push(`‘특이사항’에 내부용 표현이 있습니다: ${remarkWords.join(', ')}`);
+  const upcomingWords = P.internalWords.filter(word => ((data.upcoming ?? '') + (data.upcomingPlan ?? '')).includes(word));
+  if (upcomingWords.length) out.push(`‘발행 예정 콘텐츠’에 내부용 표현이 있습니다: ${upcomingWords.join(', ')}`);
   return out;
 }
 function leaks(html) {
@@ -214,10 +264,11 @@ function download(text, name, type) {
 function refreshSide() {
   const fails = P.review.fails;
   const stale = /문구가 비어|내부용 표현|확인되지 않는 숫자|개선 계획이 비어/;
+  const upcomingDone = item => work.manualUpcoming && /^확인 필요: 발행 예정:/.test(item);
   const hasGpt = webRows().some(row => row[0] === 'ChatGPT');
   const fixed = P.review.reviews.filter(item => (!stale.test(item) || /집계 메모/.test(item))
-    && !/필수 영역 ‘AI 웹 답변’/.test(item) && !(hasGpt && /ChatGPT 화면은 넣지 못했습니다/.test(item))
-    && !(/^AI 웹 답변 캡처\(/.test(item) && work.manualWeb));
+    && !(webRows().length && /AI 웹 답변/.test(item) && !/^AI 웹 답변 캡처\(/.test(item)) && !(hasGpt && /ChatGPT 화면은 넣지 못했습니다/.test(item))
+    && !(/^AI 웹 답변 캡처\(/.test(item) && work.manualWeb) && !upcomingDone(item));
   const live = liveChecks();
   const status = fails.length ? 'FAIL' : fixed.length || live.length ? 'REVIEW' : 'PASS';
   badge.textContent = { PASS: '검사 통과', REVIEW: '확인 필요', FAIL: '내보내기 불가' }[status];
@@ -239,6 +290,7 @@ function refreshSide() {
     ...captureSection(),
     el('h2', { textContent: '사용 방법' }),
     el('p', { textContent: '오른쪽 리포트에서 점선으로 둘러싼 문구와 수치를 눌러 바로 고칩니다. 수치(노란 점선)는 원본 화면과 다를 때만 고치세요. 증감과 그래프는 자동으로 다시 계산되고, 고친 기록은 내부용으로만 남습니다.' }),
+    el('p', { textContent: '‘발행 예정 콘텐츠’는 유형별 건수, 글 목록(한 줄에 하나), 안내 문구를 모두 고칠 수 있습니다. 건수와 문구를 다 비운 유형은 고객용 리포트에 나오지 않습니다.' }),
     el('p', { textContent: '맨 아래 ‘특이사항’은 고객사에 따로 전할 말이 있을 때만 적습니다. 비워 두면 고객용 리포트에 나오지 않습니다.' }),
     el('p', { textContent: '다 고쳤으면 ‘고객용 HTML 저장’을 누릅니다. 나중에 이어서 하려면 ‘편집본 저장’으로 이 파일을 다시 저장하세요. PDF는 리포트 오른쪽 위 ‘PDF로 저장’을 누릅니다.' }),
   );

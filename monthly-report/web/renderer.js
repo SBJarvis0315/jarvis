@@ -193,7 +193,8 @@ render('plans', report.plans.map(([title, content, measure], i) => `<article><h3
 if (report.remarks || report.editing) put('remarks', report.remarks ?? ''); else $('remarks-panel').remove();
 put('publication-summary', `${report.month}월 발행 콘텐츠`);
 put('upcoming-summary', `${report.nextMonth}월 발행 예정 콘텐츠`);
-const contentGroups = [['롱폼', 'long'], ['숏폼', 'short']];
+// 네이버는 그 유형을 발행하는 고객사에만 나옵니다.
+const contentGroups = [['롱폼', 'long'], ['숏폼', 'short'], ['네이버', 'naver']].filter(([, key]) => key !== 'naver' || publishedPosts.naver?.length);
 render('content-lists', contentGroups.map(([label, key]) => {
   const posts = publishedPosts[key];
   return `<section class="publication-group"><h3>${label} ${posts.length}건</h3>
@@ -206,9 +207,15 @@ render('content-lists', contentGroups.map(([label, key]) => {
 document.querySelectorAll('[data-capture]').forEach(button => button.addEventListener('click', () => {
   showCapture(button.dataset.title, embeddedImages[button.dataset.capture], button.dataset.description || '검색 노출 순위 캡처');
 }));
-const upcomingGroups = contentGroups.filter(([, key]) => upcomingPosts[key].length);
-render('upcoming-lists', upcomingGroups.length ? `<div class="grid publication-grid">${upcomingGroups.map(([label, key]) =>
-  `<div><h3>${label} ${upcomingPosts[key].length}건</h3><ul>${upcomingPosts[key].map(title => `<li>${escape(title)}</li>`).join('')}</ul></div>`
+// 익월 발행 예정: 유형마다 건수, 글 제목, 안내 문구. 기획 전인 유형은 건수와 안내 문구만 나옵니다.
+// 편집본에서는 건수·글 목록(한 줄에 하나)·안내 문구를 모두 바로 고칠 수 있습니다.
+const listed = ['롱폼', '숏폼', '네이버'];
+const upcomingShown = report.editing ? upcomingPosts : upcomingPosts.filter(([, count, titles, note]) => count || titles.length || note);
+render('upcoming-lists', upcomingShown.length ? `<div class="grid publication-grid">${upcomingShown.map(([label, count, titles, note]) => report.editing
+  ? `<div class="upcoming-kind"><h3>${escape(label)} <span data-prose="up-count-${escape(label)}">${count || ''}</span>건</h3>
+      ${listed.includes(label) ? `<div class="upcoming-titles" data-prose="up-titles-${escape(label)}">${escape(titles.join('\n'))}</div>` : ''}
+      <p class="note" data-prose="up-note-${escape(label)}">${escape(note)}</p></div>`
+  : `<div><h3>${escape(label)} ${count}건</h3>${titles.length ? `<ul>${titles.map(title => `<li>${escape(title)}</li>`).join('')}</ul>` : ''}${note ? `<p class="note">${escape(note)}</p>` : ''}</div>`
 ).join('')}</div>` : '<p class="note">추후 공유 예정</p>');
 $('print').addEventListener('click', () => window.print());
 
@@ -237,5 +244,5 @@ if (!report.aiMetrics.length && !report.newQuestions.length && !report.sohaEvide
   if (!report.competitors.length) $('competitors').closest('article').hidden = true;
 }
 if (!report.summary.length) { $('readout').remove(); document.querySelector('nav a[href="#top"]')?.remove(); }
-if (!publishedPosts.long.length && !publishedPosts.short.length) $('published').remove();
-if (!report.plans.length && !upcomingPosts.long.length && !upcomingPosts.short.length) { $('plan').remove(); document.querySelector('nav a[href="#plan"]')?.remove(); }
+if (!publishedPosts.long.length && !publishedPosts.short.length && !publishedPosts.naver?.length) $('published').remove();
+if (!report.plans.length && !upcomingPosts.length) { $('plan').remove(); document.querySelector('nav a[href="#plan"]')?.remove(); }

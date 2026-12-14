@@ -37,6 +37,14 @@ const assert = require('assert');
   assert.strictEqual(await full.locator('details, [title]').count(), 0);   // 접기·마우스 올리기 없음
   assert.strictEqual(await full.locator('text=캡처 영역').count(), 0);
 
+  // 네이버 발행 글과 익월 발행 예정(고정 건수·안내 문구)
+  assert.match(await full.locator('#content-lists').innerText(), /네이버 1건[\s\S]*블로그탭 3위/);
+  const upcomingText = await full.locator('#upcoming-lists').innerText();
+  assert.match(upcomingText, /롱폼 8건[\s\S]*다음 달 긴 글[\s\S]*나머지 7건은/);
+  assert.match(upcomingText, /숏폼 1건/);
+  assert.match(upcomingText, /네이버 4건\s*로드맵의 주력 분야/);
+  assert.doesNotMatch(upcomingText, /UGC|뉴스레터/);
+
   // T09 — 1장: 넘기기 버튼 없음, 한쪽만 있으면 폭을 채운다
   const one = await open('one.html');
   assert.strictEqual(await one.locator('.evidence-panel').count(), 1);
@@ -100,6 +108,18 @@ const assert = require('assert');
   await remarks().click();
   await studio.keyboard.type('12월 둘째 주 휴진 일정이 있습니다.');
   await live().locator('#report-title').click();
+  // 발행 예정 — 건수·글 목록·안내 문구를 본문에서 고친다
+  const up = name => live().locator(`[data-prose="${name}"]`);
+  assert.strictEqual(await up('up-count-네이버').innerText(), '4');
+  assert.strictEqual(await up('up-count-뉴스레터').innerText(), '');                          // 안 쓰는 유형도 편집본에는 빈칸으로 보인다
+  await up('up-count-네이버').click();
+  await studio.keyboard.press('Control+A');
+  await studio.keyboard.type('6');
+  await up('up-titles-네이버').click();
+  await studio.keyboard.type('네이버 새 글');
+  await up('up-note-숏폼').click();
+  await studio.keyboard.type('주제는 곧 공유드립니다.');
+  await live().locator('#report-title').click();
   // 캡처 넣기 — 기획 매니저가 직접 찍은 AI 답변 화면을 넣고 뺀다
   const webCount = async () => live().locator('.evidence-panel[aria-label="AI 웹 답변"] figure').count();
   const startCount = await webCount();
@@ -129,6 +149,11 @@ const assert = require('assert');
   const corrected = await open('corrected-client.html');
   assert.strictEqual(await corrected.locator('#remarks').innerText(), '12월 둘째 주 휴진 일정이 있습니다.');
   assert.strictEqual(await corrected.locator('[data-num], .edit-only').count(), 0);
+  const fixedUpcoming = await corrected.locator('#upcoming-lists').innerText();
+  assert.match(fixedUpcoming, /네이버 6건[\s\S]*네이버 새 글/);
+  assert.match(fixedUpcoming, /숏폼 1건[\s\S]*주제는 곧 공유드립니다\./);
+  assert.doesNotMatch(fixedUpcoming, /뉴스레터|UGC/);
+  assert.strictEqual(await corrected.locator('#upcoming-lists [data-prose]').count(), 0);
   assert.match(await corrected.locator('.evidence-panel[aria-label="AI 웹 답변"]').innerHTML(), /근처에서 진료 잘 보는 곳 알려줘/);
   assert.match(clientHtml, /manual-web-\d+\.jpg/);
   const plain = await open('full.html');

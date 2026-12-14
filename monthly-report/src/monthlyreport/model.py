@@ -46,7 +46,7 @@ def terms(client: str, industry: str = "") -> dict[str, Any]:
 
 
 def _type_key(kind: str) -> str:
-    return {"롱폼": "long", "숏폼": "short"}[kind]
+    return {"롱폼": "long", "숏폼": "short", "네이버": "naver"}[kind]
 
 
 def build(data: dict[str, str]) -> dict[str, Any]:
@@ -119,18 +119,28 @@ def build(data: dict[str, str]) -> dict[str, Any]:
         "terms": terms(data["client"], data.get("industry", "")),
     }
 
-    published: dict[str, list[list[Any]]] = {"long": [], "short": []}
-    upcoming: dict[str, list[str]] = {"long": [], "short": []}
+    published: dict[str, list[list[Any]]] = {"long": [], "short": [], "naver": []}
     for row in rows["published"]:
         row = row + [""] * (5 - len(row))
         published[_type_key(row[0])].append([row[1], row[2], row[3], row[4] or None])
-    for kind, title in rows["upcoming"]:
-        upcoming[_type_key(kind)].append(title)
 
     return {
-        "report": report, "publishedPosts": published, "upcomingPosts": upcoming,
+        "report": report, "publishedPosts": published, "upcomingPosts": upcoming(rows["upcoming"], rows["upcomingPlan"]),
         "outputTitle": tables.output_name(data["client"], data["period"]),
     }
+
+
+def upcoming(titles: list[list[str]], plan: list[list[str]]) -> list[list[Any]]:
+    """익월 발행 예정: 유형마다 [유형, 건수, 글 제목들, 안내 문구]. 건수는 적어 둔 값이 먼저이고, 없으면 글 수입니다."""
+    out = []
+    planned = {row[0]: row for row in plan}
+    for kind in tables.PLAN_KINDS:
+        names = [title for found, title in titles if found == kind]
+        row = [*planned.get(kind, [kind]), "", ""]
+        count = int(row[1]) if row[1].strip().isdigit() else len(names)
+        if count or names or row[2].strip():
+            out.append([kind, count, names, row[2].strip()])
+    return out
 
 
 def _trim(value: float | None) -> str:
@@ -140,5 +150,5 @@ def _trim(value: float | None) -> str:
 def used_images(bindings: dict[str, Any]) -> list[str]:
     """실제 화면에 쓰는 이미지 파일명. 고객용 HTML 에는 이것만 넣습니다."""
     names = [item["image"] for key in ("sohaEvidence", "webEvidence") for item in bindings["report"][key]]
-    names += [row[3] for key in ("long", "short") for row in bindings["publishedPosts"][key] if row[3]]
+    names += [row[3] for key in ("long", "short", "naver") for row in bindings["publishedPosts"][key] if row[3]]
     return list(dict.fromkeys(names))

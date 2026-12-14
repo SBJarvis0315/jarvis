@@ -13,7 +13,7 @@
     adopt   <편집본.html>                 담당자가 고친 편집본을 작업 폴더에 되돌려 놓음(다시 수집해도 문구 유지)
 
   Notion '월간 리포트' 표의 요청 처리(루틴용)
-    queue                                 상태가 '요청'·'다시 생성'인 행 목록
+    queue [--limit 2]                     상태가 '요청'·'다시 생성'인 행 목록(한 번에 최대 2행)
     start   <행 ID>                       '생성 중'으로 잡고, 올려 둔 고친 편집본을 되돌려 놓음
     deliver <행 ID> <고객사> <YYYY-MM>    편집본을 만들어 행에 첨부하고 '검수 대기'로 바꿈
     fail    <행 ID> <사유>                '오류'로 바꾸고 사유를 적음
@@ -66,7 +66,8 @@ def main(argv: list[str] | None = None) -> int:
         sub.add_argument("file", type=Path)
         if name in ("export", "studio"):
             sub.add_argument("out", type=Path, nargs="?", default=Path("."))
-    commands.add_parser("queue")
+    sub = commands.add_parser("queue")
+    sub.add_argument("--limit", type=int, default=2, help="한 번에 처리할 최대 행 수(기본 2)")
     sub = commands.add_parser("enqueue")
     sub.add_argument("period", nargs="?", default="")
     sub.add_argument("--dry", action="store_true", help="행을 만들지 않고 대상만 보여 줍니다")
@@ -87,7 +88,11 @@ def main(argv: list[str] | None = None) -> int:
 
             notion = notion_source.client()
             if args.command == "queue":
-                out: object = requests_queue.pending(notion)
+                rows = requests_queue.pending(notion)
+                limit = max(1, args.limit)
+                if len(rows) > limit:  # 한 번에 많이 돌리면 과부하가 걸립니다. 남은 행은 다음 실행이 가져갑니다.
+                    print(f"요청 {len(rows)}건 중 {limit}건만 이번에 처리합니다. 나머지는 다음 실행 몫입니다.", file=sys.stderr)
+                out: object = rows[:limit]
             elif args.command == "enqueue":
                 out = requests_queue.enqueue(notion, args.period, args.dry)
             elif args.command == "start":

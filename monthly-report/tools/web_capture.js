@@ -12,6 +12,9 @@ const SERVICES = {
 
 (async () => {
   const { BRAND, DOMAIN } = process.env;
+  // AI 는 ‘비컴 성형외과’처럼 띄어 쓰기도 합니다. 글자 사이 공백만 허용해 같은 이름으로 봅니다.
+  const BRAND_SOURCE = [...(BRAND || '').replace(/\s+/g, '')].map(ch => ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s*');
+  const brandPattern = BRAND_SOURCE ? new RegExp(BRAND_SOURCE) : null;
   const jobs = JSON.parse(process.env.JOBS || '[]');
   const browser = await chromium.launch();
   const blocked = new Set();  // 로그인 없이는 더 못 쓰게 막힌 서비스는 남은 질문을 바로 건너뜁니다.
@@ -51,7 +54,7 @@ const SERVICES = {
       if (blocked.has(job.service)) { skip(`${job.service} 가 로그인을 요구합니다(로그인 없이 쓸 수 있는 횟수를 넘겼습니다).`); continue; }
       if (still < 4) { skip('답변이 끝나지 않았거나 로그인·확인 절차에 막혔습니다.'); continue; }
 
-      const mentioned = Boolean(BRAND) && text.includes(BRAND);
+      const mentioned = Boolean(brandPattern) && brandPattern.test(text);
       const cited = await answer.evaluate((node, domain) => [...node.querySelectorAll('a[href^="http"]')].map(a => a.href).find(href => {
         try { const host = new URL(href).hostname.replace(/^www\./, ''); return host === domain || host.endsWith('.' + domain); } catch (error) { return false; }
       }) || '', DOMAIN || '').catch(() => '');
@@ -59,15 +62,16 @@ const SERVICES = {
 
       // 브랜드명이 처음 나오는 줄이 보이게만 화면을 맞춥니다.
       if (mentioned) {
-        await answer.evaluate((node, brand) => {
+        await answer.evaluate((node, source) => {
+          const brand = new RegExp(source);
           const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
           while (walker.nextNode()) {
-            if (walker.currentNode.nodeValue.includes(brand)) {
+            if (brand.test(walker.currentNode.nodeValue)) {
               walker.currentNode.parentElement.scrollIntoView({ block: 'center' });
               return;
             }
           }
-        }, BRAND);
+        }, BRAND_SOURCE);
       }
       await page.waitForTimeout(1200);
       await page.screenshot({ path: job.file, type: 'jpeg', quality: 82 });

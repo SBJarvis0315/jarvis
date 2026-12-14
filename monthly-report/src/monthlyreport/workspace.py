@@ -183,6 +183,10 @@ def assemble(client: str, period: str) -> tuple[dict[str, Any], Path]:
                 if len(cells) > 3 and cells[3] in old.get("assets", {}):
                     assets[cells[3]] = old["assets"][cells[3]]
             warnings = [note for note in warnings if not note.startswith("AI 웹 답변:")]
+        if old.get("manualUpcoming"):  # 사람이 고친 발행 예정(건수·글 목록·안내 문구)도 그대로 둡니다.
+            for name in ("upcoming", "upcomingPlan"):
+                data[name] = old.get("data", {}).get(name, "")
+            warnings = [note for note in warnings if not note.startswith("발행 예정:")]
     overrides: list[dict[str, Any]] = []
     if previous.exists():  # 사람이 고친 수치도 남깁니다. 새로 읽은 값이 달라졌으면 알려 줍니다.
         overrides, notes = apply_overrides(data, old.get("overrides", []))
@@ -190,8 +194,9 @@ def assemble(client: str, period: str) -> tuple[dict[str, Any], Path]:
     work = {"version": 1, "data": data, "assets": assets, "warnings": list(dict.fromkeys(warnings)), "draft": draft}
     if overrides:
         work["overrides"] = overrides
-    if previous.exists() and old.get("manualWeb"):
-        work["manualWeb"] = True
+    for flag in ("manualWeb", "manualUpcoming"):
+        if previous.exists() and old.get(flag):
+            work[flag] = True
     return work, home
 
 

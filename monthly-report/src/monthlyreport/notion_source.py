@@ -160,6 +160,90 @@ def find_planners(notion: Client, page: str) -> dict[str, str]:
     return out
 
 
+def plan_kind(label: str) -> str:
+    """'롱폼 콘텐츠'·'네이버 OSMU' 같은 기본정보의 표기를 리포트 유형으로 바꿉니다."""
+    text = squash(label)
+    for word, kind in (("롱폼", "롱폼"), ("숏폼", "숏폼"), ("ugc", "네이버 UGC"), ("네이버", "네이버"), ("뉴스레터", "뉴스레터")):
+        if word in text:
+            return kind
+    return ""
+
+
+def parse_quota(text: str) -> dict[str, int]:
+    """'롱폼 콘텐츠 : 월 8건 (설명)' 줄에서 유형별 고정 건수를 읽습니다. 건수가 비어 있는 줄은 넘어갑니다."""
+    out: dict[str, int] = {}
+    for line in text.splitlines():
+        match = re.match(r"\s*(.+?)\s*[:：]\s*(?:월|매월|매달)?\s*(\d+)\s*(?:건|개|편)", line)
+        kind = plan_kind(match.group(1)) if match else ""
+        if kind:
+            out[kind] = out.get(kind, 0) + int(match.group(2))
+    return out
+
+
+def find_quota(notion: Client, page: str) -> dict[str, int] | None:
+    """프로젝트 → 아카이브 → '고객사 기본정보' → '콘텐츠 건수'. 그 칸을 찾지 못하면 None 입니다."""
+
+    def text_of(block: dict[str, Any]) -> str:
+        return "".join(part["plain_text"] for part in block[block["type"]].get("rich_text", []))
+
+    def archive(block: str, depth: int) -> str:
+        for child in notion.children(block):
+            kind = child["type"]
+            if kind == "child_database" and "아카이브" in child[kind].get("title", ""):
+                return child["id"]
+            if kind in CONTAINERS and child.get("has_children") and depth < 3:
+                found = archive(child["id"], depth + 1)
+                if found:
+                    return found
+        return ""
+
+    database = archive(page, 0)
+    if not database:
+        return None
+    for source in notion.call("GET", f"/databases/{database}").get("data_sources", []):
+        for row in notion.rows(source["id"]):
+            title = next((plain(prop) for prop in row["properties"].values() if prop["type"] == "title"), "")
+            if squash(title) != "고객사기본정보":
+                continue
+            for block in notion.children(row["id"]):
+                if not block.get("has_children") or block["type"] not in CONTAINERS:
+                    continue
+                parts = notion.children(block["id"])
+                heads = [text_of(part) for part in parts if part["type"].startswith("heading")]
+                if any("콘텐츠건수" in squash(head) for head in heads):
+                    body = "\n".join(text_of(part) for part in parts if not part["type"].startswith("heading"))
+                    return parse_quota(body)
+    return None
+
+
+def plan_rows(quota: dict[str, int] | None, planned: dict[str, int], label: str) -> tuple[list[list[str]], list[str]]:
+    """유형별 [유형, 건수, 안내 문구]. 기획 전인 유형은 고정 건수와 안내 문구로 채웁니다."""
+    rows: list[list[str]] = []
+    notes: list[str] = []
+    for kind in tables.PLAN_KINDS:
+        fixed, count = (quota or {}).get(kind, 0), planned.get(kind, 0)
+        if not fixed and not count:
+            continue
+        note = ""
+        if kind not in tables.CONTENT_TYPES:
+            note = tables.UNLISTED_NOTE
+        elif count == 0:
+            note = tables.UNPLANNED_NOTE
+            notes.append(f"발행 예정: {label} {kind} 예정 글이 플래너에 없어 고정 건수({fixed}건)와 안내 문구로 채웠습니다. "
+                         "건수와 문구가 맞는지 확인하세요.")
+        elif count < fixed:
+            note = f"나머지 {fixed - count}건은 " + tables.UNPLANNED_NOTE
+            notes.append(f"발행 예정: {label} {kind} 예정 글이 {count}건으로 고정 건수({fixed}건)보다 적어 "
+                         "나머지는 안내 문구로 채웠습니다.")
+        elif fixed and count > fixed:
+            notes.append(f"발행 예정: {label} {kind} 예정 글이 {count}건으로 기본정보의 고정 건수({fixed}건)보다 많습니다. "
+                         "어느 쪽이 맞는지 확인하세요.")
+        rows.append([kind, str(max(fixed, count)), note])
+    if quota is None:
+        notes.append("발행 예정: 고객사 기본정보의 ‘콘텐츠 건수’를 찾지 못해 플래너의 예정 글 수만 적었습니다.")
+    return rows, notes
+
+
 def work_month(text: str) -> str:
     """'2026.1' 과 '2026.01' 을 같은 달로 읽습니다."""
     match = re.fullmatch(r"\s*(\d{4})\s*[.\-/년]\s*(\d{1,2})\s*월?\s*", text or "")
@@ -224,7 +308,7 @@ def collect(notion: Client, name: str, period: str) -> dict[str, Any]:
             continue
         kind, title = plain(props.get("유형")), plain(props.get("제목"))
         if kind not in tables.CONTENT_TYPES:
-            continue  # 엔티티 등은 롱폼·숏폼 목록에 넣지 않습니다.
+            continue  # 엔티티 등은 발행 목록에 넣지 않습니다.
         status, url = plain(props.get("진행 상황")), plain(props.get("URL"))
         if status not in DONE:
             warnings.append(f"콘텐츠 플래너: ‘{title}’은 진행 상황이 ‘{status or '없음'}’이라 발행 목록에서 뺐습니다.")
@@ -270,9 +354,16 @@ def collect(notion: Client, name: str, period: str) -> dict[str, Any]:
         seen[squash(title)] = row_id
         upcoming.append([kind, title])
 
+    planned: dict[str, int] = {}
+    for kind, _ in upcoming:
+        planned[kind] = planned.get(kind, 0) + 1
+    plan, notes = plan_rows(find_quota(notion, page), planned, f"{int(following[5:])}월")
+    warnings += notes
+
     data = {
         "published": tables.serialize(published, trim_tail=True),
         "upcoming": tables.serialize(upcoming),
+        "upcomingPlan": tables.serialize(plan),
     }
     return {
         "client": official, "data": data, "assets": assets, "warnings": warnings,
