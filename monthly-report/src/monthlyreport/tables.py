@@ -111,3 +111,9 @@ def output_name(client: str, period: str) -> str:
     year, month = split_period(period)
     safe = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", client).strip()
     return f"{year % 100:02d}.{month:02d} {safe} 리포트"
+
+
+def bare_domain(domain: str) -> str:
+    """https://www.example.com/blog/ → example.com"""
+    host = domain.strip().lower().split("//")[-1].split("/")[0]
+    return host[4:] if host.startswith("www.") else host

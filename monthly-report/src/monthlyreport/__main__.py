@@ -38,6 +38,12 @@ def _report(result: validate.Result, extra: dict[str, object] | None = None) -> 
     return result.exit_code
 
 
+def notion_source_error() -> type[Exception]:
+    from .notion_source import NotionError
+
+    return NotionError
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="monthlyreport", description="리드젠랩 월간 리포트")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -50,7 +56,8 @@ def main(argv: list[str] | None = None) -> int:
         sub = commands.add_parser(name)
         sub.add_argument("client")
         sub.add_argument("period")
-        sub.add_argument("source", type=Path)
+        # soha 는 원본 파일을 생략하면 고객사 소하 계정으로 직접 읽어 옵니다.
+        sub.add_argument("source", type=Path, nargs="?" if name == "soha" else None)
     for name in ("check", "export", "studio", "adopt"):
         sub = commands.add_parser(name)
         sub.add_argument("file", type=Path)
@@ -98,6 +105,30 @@ def main(argv: list[str] | None = None) -> int:
             path = workspace.save_source(source["client"], args.period, "notion", source)
             print(json.dumps({"saved": str(path), "published": source["counts"]["published"],
                               "upcoming": source["counts"]["upcoming"], "captures": len(source["assets"]),
+                              "warnings": source["warnings"]}, ensure_ascii=False, indent=1))
+            return 0
+        if args.command == "soha" and args.source is None:
+            from . import soha_source
+
+            domain = workspace.profile(args.client).get("domain", "")
+            if not domain:
+                raise ValueError("clients.json 에 이 고객사의 공식 도메인(domain)이 없습니다. 먼저 등록하세요.")
+            try:
+                raw = soha_source.fetch(args.client, args.period, domain)
+            except (soha_source.SohaAccessError, notion_source_error()) as exc:
+                # 읽지 못한 이유를 소스로 남겨 편집본의 '확인이 필요한 항목'에 나오게 합니다.
+                path = workspace.save_source(args.client, args.period, "soha", {"warnings": [f"Soha: {exc}"]})
+                print(json.dumps({"saved": str(path), "skipped": str(exc)}, ensure_ascii=False, indent=1))
+                return 2
+            folder = workspace.folder(args.client, args.period)
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "soha-raw.json").write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+            source = workspace.convert("soha", raw, args.client, args.period, folder)
+            path = workspace.save_source(args.client, args.period, "soha", source)
+            current = raw["current"]
+            print(json.dumps({"saved": str(path), "current": current["date"],
+                              "previous": (raw.get("previous") or {}).get("date"),
+                              "questions": len(current["prompts"]), "summary": current["summary"],
                               "warnings": source["warnings"]}, ensure_ascii=False, indent=1))
             return 0
         if args.command in ("soha", "google", "web", "prose"):

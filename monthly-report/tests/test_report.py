@@ -328,3 +328,77 @@ def test_request_period_spellings():
     for bad in ("다음 달", "2027-03"):
         with pytest.raises(ValueError):
             parse_period(bad, today)
+
+
+class FakeSoha:
+    """소하 조회 도구 흉내. 질문 2개, 채널 2개, 10월·11월 분석."""
+
+    def __init__(self):
+        self.site = {"id": "site-1", "domain": "shesmedi.co.kr"}
+        self.summary_cited: dict[str, int] = {}
+
+    runs = ({"runId": "r-nov-early", "analysisDate": "2026-11-02", "finalizedAt": "2026-11-01T17:00:00+00:00"},
+            {"runId": "r-nov", "analysisDate": "2026-11-30", "finalizedAt": "2026-11-29T17:00:00+00:00"},
+            {"runId": "r-oct", "analysisDate": "2026-10-26", "finalizedAt": "2026-10-25T17:00:00+00:00"})
+    cited = (("2026-10-26", "p1", "gemini"), ("2026-11-30", "p1", "gemini"), ("2026-11-30", "p2", "chatgpt"))
+
+    def tool(self, name, **args):
+        if name == "soha_list_sites":
+            return {"pinnedSiteId": "site-1", "sites": [self.site]}
+        if name == "soha_list_analysis_runs":
+            return {"items": [r for r in self.runs if args["from"] <= r["analysisDate"] <= args["to"]], "hasMore": False}
+        if name == "soha_list_managed_prompts":
+            return {"items": [{"id": "p1"}, {"id": "p2"}, {"id": "p-new"}], "hasMore": False}
+        if name == "soha_list_prompts":
+            return {"items": [{"id": "p1"}], "hasMore": False}
+        if name == "soha_get_overview":
+            day = args["from"]
+            cited = self.summary_cited.get(day, sum(item[0] == day for item in self.cited))
+            return {"period": {"from": day, "to": args["to"]}, "siteDomain": "shesmedi.co.kr",
+                    "stats": {"totalQueries": 4, "mentionCount": 1, "sov": 50, "rank": 1},
+                    "sourceSummary": {"selfCitationCount": cited}}
+        if name == "soha_get_prompt_detail":
+            day, prompt = args["date"], args["promptId"]
+            if prompt == "p-new":  # 그날 측정하지 않은 질문은 최신 분석일로 돌아옵니다.
+                return {"selectedDate": "2026-12-14", "responses": [{"aiModel": "gemini"}]}
+            return {"selectedDate": day, "brands": {"own": "쉬즈메디병원", "competitors": ["다른병원"]}, "responses": [
+                {"aiModel": model, "prompt": f"{prompt} 질문", "category": "추천",
+                 "isMentioned": model == "gemini" and prompt == "p1", "citedOwnDomain": (day, prompt, model) in self.cited,
+                 "mentionedBrands": [{"name": "다른병원"}] if model == "chatgpt" else [{"name": "쉬즈메디병원"}]}
+                for model in ("gemini", "chatgpt")]}
+        raise AssertionError(name)
+
+
+def test_soha_collector_reads_last_run_of_each_month():
+    from monthlyreport import soha_source, sohamath
+
+    raw = soha_source.collect(FakeSoha(), "2026-11", "https://www.shesmedi.co.kr/")
+    assert (raw["previous"]["date"], raw["current"]["date"]) == ("2026-10-26", "2026-11-30")
+    assert raw["current"]["analysis_id"] == "r-nov"
+    assert [p["id"] for p in raw["current"]["prompts"]] == ["p1", "p2"]  # 그날 없는 질문은 뺍니다
+    result = sohamath.compute(raw["previous"], raw["current"], period="2026-11", domain="shesmedi.co.kr")
+    rows = {row[0]: row for row in tables.parse("metrics", result.data["metrics"])}
+    assert rows[tables.CITATION_KPI][1:3] == ["25", "50"]
+    assert not result.warnings
+
+
+def test_soha_collector_holds_citation_rate_when_summary_disagrees():
+    from monthlyreport import soha_source, sohamath
+
+    fake = FakeSoha()
+    fake.summary_cited = {"2026-11-30": 3}
+    raw = soha_source.collect(fake, "2026-11", "shesmedi.co.kr")
+    result = sohamath.compute(raw["previous"], raw["current"], period="2026-11", domain="shesmedi.co.kr")
+    assert tables.CITATION_KPI not in result.data["metrics"]
+    assert any("다릅니다" in warning for warning in result.warnings)
+
+
+def test_soha_collector_refuses_other_month_and_unpinned_site():
+    from monthlyreport import soha_source
+
+    with pytest.raises(soha_source.SohaAccessError, match="2026-09"):
+        soha_source.collect(FakeSoha(), "2026-09", "shesmedi.co.kr")
+    fake = FakeSoha()
+    fake.site = {"id": "other", "domain": "shesmedi.co.kr"}
+    with pytest.raises(soha_source.SohaAccessError, match="고정"):
+        soha_source.collect(fake, "2026-11", "shesmedi.co.kr")

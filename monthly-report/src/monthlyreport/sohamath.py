@@ -110,8 +110,7 @@ def check_analysis(analysis: dict[str, Any], *, period: str, domain: str, site_i
 
 
 def _bare(domain: str) -> str:
-    host = domain.strip().lower().split("//")[-1].split("/")[0]
-    return host[4:] if host.startswith("www.") else host
+    return tables.bare_domain(domain)
 
 
 @dataclass
