@@ -35,7 +35,12 @@ const monthDay = text => {
     try {
       await page.waitForURL(/\/dashboard/, { timeout: 30000 });
     } catch (error) {
-      return await stop('팀 계정으로 로그인하지 못했습니다(저장한 값이 바뀌었거나 추가 인증이 필요합니다).');
+      // 왜 막혔는지 알 수 있게, 머문 주소와 화면의 안내 문구만 덧붙입니다(계정 값은 넣지 않습니다).
+      const where = new URL(page.url()).pathname;
+      const seen = (await page.locator('[role="alert"], [data-sonner-toast], form p, form [class*="error"], form [class*="destructive"]').allInnerTexts().catch(() => []))
+        .flatMap(text => text.split('\n')).map(text => text.replace(/\s+/g, ' ').trim())
+        .filter((text, i, all) => /실패|올바르지|인증|잠|차단|제한|오류/.test(text) && all.indexOf(text) === i).join(' / ').split(SOHA_ID).join('***').slice(0, 160);
+      return await stop(`팀 계정으로 로그인하지 못했습니다(저장한 값이 다르거나 추가 인증이 필요합니다). 머문 화면: ${where}${seen ? ' · 화면 안내: ' + seen : ''}`);
     }
 
     const open = async () => {
