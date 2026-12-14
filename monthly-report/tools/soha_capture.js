@@ -65,24 +65,44 @@ const BASE = 'https://www.soha-ai.com';
           skip('채널·분석일을 고르지 못했습니다.'); continue;
         }
 
-        // 브랜드명이 답변 본문에 실제로 보이는지 확인하고, 화면 아래에 있으면 그 위치가 보이게만 내립니다(내용은 건드리지 않습니다).
-        const mentioned = await sheet.evaluate((node, brand) => {
+        // 브랜드명이 답변 본문에 실제로 보이는지 확인하고, 화면 아래에 있으면 그 위치가 보이게 내립니다.
+        // 우리 고객사가 나온 자리(브랜드명, 자사 사이트 링크)에는 빨간 테두리를 두릅니다. 글자는 바꾸지 않고 테두리만 더합니다.
+        const mentioned = await sheet.evaluate((node, [brand, domain, style]) => {
           node.scrollTop = 0;
-          if (!brand) return false;
-          const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
-          let seenRank = false;
-          while (walker.nextNode()) {
-            const current = walker.currentNode;
-            if (!current.nodeValue.includes(brand)) continue;
-            const box = current.parentElement.getBoundingClientRect();
-            if (!box.height) continue;
-            // 첫 번째는 '브랜드 등장 순위' 표의 이름이므로 그다음(답변 본문)을 찾습니다.
-            if (!seenRank) { seenRank = true; continue; }
-            if (box.bottom > window.innerHeight - 160) node.scrollTop = box.top - window.innerHeight * 0.35;
-            return true;
+          const marks = [];
+          let body = null;
+          if (brand) {
+            const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+            const found = [];
+            while (walker.nextNode()) {
+              const current = walker.currentNode;
+              if (current.nodeValue.includes(brand) && current.parentElement.getBoundingClientRect().height) found.push(current);
+            }
+            for (const text of found) {
+              const start = text.nodeValue.indexOf(brand);
+              const range = document.createRange();
+              range.setStart(text, start);
+              range.setEnd(text, start + brand.length);
+              const span = document.createElement('span');
+              span.style.cssText = style;
+              try { range.surroundContents(span); marks.push(span); } catch (error) { /* 감쌀 수 없는 자리는 넘어갑니다 */ }
+            }
+            // 첫 번째는 '브랜드 등장 순위' 표의 이름이므로 그다음(답변 본문)이 있어야 언급으로 봅니다.
+            body = marks[1] || null;
           }
-          return false;
-        }, BRAND || '');
+          for (const link of node.querySelectorAll('a[href^="http"]')) {
+            try {
+              const host = new URL(link.href).hostname.replace(/^www\./, '');
+              if (domain && (host === domain || host.endsWith('.' + domain))) { link.style.cssText += ';' + style; marks.push(link); }
+            } catch (error) { /* 주소가 아닌 링크 */ }
+          }
+          const target = body || marks.find(mark => mark.tagName === 'A');
+          if (target) {
+            const box = target.getBoundingClientRect();
+            if (box.bottom > window.innerHeight - 160) node.scrollTop = box.top - window.innerHeight * 0.35;
+          }
+          return Boolean(body);
+        }, [BRAND || '', DOMAIN || '', 'outline:3px solid #e11d2e;outline-offset:3px;border-radius:4px']);
         await page.waitForTimeout(600);
         const box = await sheet.boundingBox();
         await page.screenshot({ path: job.file, type: 'jpeg', quality: 82, clip: box });
