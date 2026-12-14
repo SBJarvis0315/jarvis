@@ -127,6 +127,11 @@ def columns(notion: Client) -> dict[str, Any]:
     return cached
 
 
+def draft_column(notion: Client) -> str:
+    """편집본 파일을 두는 칸. 표에서 이름을 '초안'으로 바꿨으면 그 칸을, 아니면 예전 이름('편집본')을 씁니다."""
+    return "초안" if "초안" in columns(notion) else "편집본"
+
+
 def update(notion: Client, row: str, **props: Any) -> None:
     known = columns(notion)
     notion.call("PATCH", f"/pages/{row}", json={"properties": {name: value for name, value in props.items() if name in known}})
@@ -150,8 +155,9 @@ def start(notion: Client, row: str) -> dict[str, Any]:
     client, period = plain(props.get("고객사")), parse_period(plain(props.get("집계 월")))
     info: dict[str, Any] = {"row": row, "client": client, "period": period,
                             "memo": plain(props.get("요청 메모")), "adopted": False}
-    # 팀원이 고친 파일은 '편집본' 칸의 파일을 바꿔 올리면 됩니다('고친 편집본' 칸에 올린 것이 있으면 그것이 먼저).
-    files = props.get("고친 편집본", {}).get("files") or props.get("편집본", {}).get("files") or []
+    # 팀원이 고친 파일은 '초안' 칸의 파일을 바꿔 올리면 됩니다(예전 '고친 편집본' 칸이 남아 있고 파일이 있으면 그것이 먼저).
+    # '최종본' 칸은 기획 매니저가 고객용 HTML 을 넣는 칸이라 읽지도 쓰지도 않습니다.
+    files = props.get("고친 편집본", {}).get("files") or props.get(draft_column(notion), {}).get("files") or []
     if files:
         latest = files[-1]
         url = latest[latest["type"]]["url"]
@@ -201,7 +207,7 @@ def deliver(notion: Client, row: str, client: str, period: str) -> dict[str, Any
         if people:
             extra["담당자"] = {"people": people}
     update(notion, row, **extra, **{
-        "편집본": {"files": [{"type": "file_upload", "file_upload": {"id": upload_id}, "name": name}]},
+        draft_column(notion): {"files": [{"type": "file_upload", "file_upload": {"id": upload_id}, "name": name}]},
         "고친 편집본": {"files": []},
         "상태": {"select": {"name": "내보내기 불가" if result.fails else "검수 대기"}},
         "검사 결과": {"select": {"name": VERDICT[result.status]}},
