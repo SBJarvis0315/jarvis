@@ -367,13 +367,16 @@ class Runner:
         if key in self.auth_failed:
             raise LoginError(self.auth_failed[key])
         if key not in self.consoles:
-            try:
-                c = self.stack.enter_context(self.factory(key))
-                c.ensure_login()
-            except LoginError as exc:
-                self.auth_failed[key] = str(exc)
-                log.error("[%s] %s", key, exc)
-                raise
+            # 로그인에 실패한 계정의 브라우저는 바로 닫습니다(엔진·프로필을 붙잡고 있지 않게).
+            with ExitStack() as attempt:
+                try:
+                    c = attempt.enter_context(self.factory(key))
+                    c.ensure_login()
+                except LoginError as exc:
+                    self.auth_failed[key] = str(exc)
+                    log.error("[%s] %s", key, exc)
+                    raise
+                self.stack.push(attempt.pop_all())
             self.consoles[key] = c
         return self.consoles[key]
 

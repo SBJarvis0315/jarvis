@@ -535,3 +535,23 @@ def test_aside_comment_formats():
     ]
     assert all(ir.is_done_comment(t) for t in done)
     assert not any(ir.is_done_comment(t) for t in not_done)
+
+
+def test_failed_login_browser_is_closed_and_other_account_still_works(tmp_path):
+    notion = FakeNotion([_row("m", "https://peakpilateskr.com/p"), _row("g", "https://clearseouleye.com/1")])
+    script = {
+        "login_error": {"medical": True},
+        "props": {("growth", "sc-domain:clearseouleye.com"): "not_indexed"},
+    }
+    closed = []
+
+    class Tracking(FakeConsole):
+        def __exit__(self, *exc):
+            closed.append(self.key)
+
+    runner = ir.Runner(notion, lambda k: Tracking(k, script), ir.State(tmp_path / "s.json"),
+                       sleep=lambda s: None, now=Clock().now)
+    out = {o.row.page_id: o.result for o in runner.run()}
+    assert out == {"m": ir.AUTH, "g": ir.DONE_REQUESTED}
+    assert closed[0] == "medical"  # 실패 즉시 닫힘 (growth 는 회차 끝에 닫힘)
+    assert sorted(closed) == ["growth", "medical"]

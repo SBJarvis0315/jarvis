@@ -105,7 +105,14 @@ class RequestResult:
 
 
 class Console:
-    """한 계정의 서치콘솔 브라우저. `with Console('growth') as gsc:` 로 씁니다."""
+    """한 계정의 서치콘솔 브라우저. `with Console('growth') as gsc:` 로 씁니다.
+
+    Playwright 동기 API 는 한 프로그램에서 엔진을 하나만 띄울 수 있어(두 번째는
+    'Sync API inside the asyncio loop' 오류), 두 계정이 엔진 하나를 같이 씁니다.
+    """
+
+    _shared_pw = None
+    _users = 0
 
     def __init__(self, key: str, *, shots: Path | None = None, headless: bool | None = None):
         if key not in ACCOUNTS:
@@ -127,8 +134,21 @@ class Console:
 
         profile = profile_dir(self.key)
         profile.mkdir(parents=True, exist_ok=True)
-        self._pw = sync_playwright().start()
-        self.context = self._pw.chromium.launch_persistent_context(
+        if Console._shared_pw is None:
+            Console._shared_pw = sync_playwright().start()
+        Console._users += 1
+        self._pw = Console._shared_pw
+        try:
+            self.context = self._launch(profile)
+        except BaseException:
+            self._release()
+            raise
+        self.page = self.context.pages[0] if self.context.pages else self.context.new_page()
+        self.page.set_default_timeout(30_000)
+        return self
+
+    def _launch(self, profile: Path):
+        return self._pw.chromium.launch_persistent_context(
             str(profile),
             headless=self.headless,
             locale="ko-KR",
@@ -139,17 +159,23 @@ class Console:
             # 보통은 Playwright 가 깐 크롬을 씁니다. 다른 자리에 있으면 CHROMIUM_PATH 로 알려 줍니다.
             **({"executable_path": os.environ["CHROMIUM_PATH"]} if os.environ.get("CHROMIUM_PATH") else {}),
         )
-        self.page = self.context.pages[0] if self.context.pages else self.context.new_page()
-        self.page.set_default_timeout(30_000)
-        return self
+
+    def _release(self) -> None:
+        if self._pw is None:
+            return
+        self._pw = None
+        Console._users -= 1
+        if Console._users <= 0 and Console._shared_pw is not None:
+            Console._shared_pw.stop()
+            Console._shared_pw, Console._users = None, 0
 
     def __exit__(self, *exc) -> None:
         try:
             if self.context:
                 self.context.close()
+                self.context = None
         finally:
-            if self._pw:
-                self._pw.stop()
+            self._release()
 
     def shot(self, name: str) -> str:
         path = self.shots / f"{time.strftime('%Y%m%d-%H%M%S')}-{self.key}-{name}.png"
@@ -183,13 +209,27 @@ class Console:
         box.press("Enter")
 
     # ── 로그인 ──
+    def account_signed_in(self) -> bool:
+        """이 브라우저 프로필에 이 계정이 로그인돼 있는지 구글 계정 목록으로 확인합니다.
+        (서치콘솔 화면에 이메일이 안 보여도 정확합니다)"""
+        try:
+            resp = self.context.request.get(
+                "https://accounts.google.com/ListAccounts?gpsia=1&source=ChromiumBrowser&json=standard", timeout=20_000
+            )
+            return self.email.lower() in resp.text().lower()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("계정 목록 확인 실패: %s", exc)
+            return False
+
     def logged_in(self) -> bool:
         self.page.goto(GSC_HOME, wait_until="domcontentloaded")
         self.page.wait_for_timeout(3000)
-        if "accounts.google.com" in self.page.url:
+        url = self.page.url
+        if "accounts.google.com" in url or "/search-console/about" in url:
             return False
-        html = self.page.content()
-        return self.email.lower() in html.lower()
+        if self.email.lower() in self.page.content().lower():
+            return True
+        return self.account_signed_in()
 
     def ensure_login(
         self,
@@ -223,8 +263,8 @@ class Console:
 
         while time.time() < deadline:
             page.wait_for_timeout(2500)
-            if "search.google.com/search-console" in page.url:
-                if self.email.lower() in page.content().lower():
+            if "search.google.com/search-console" in page.url and "/search-console/about" not in page.url:
+                if self.email.lower() in page.content().lower() or self.account_signed_in():
                     log.info("[%s] 로그인 완료", self.email)
                     return
                 raise LoginError(f"로그인은 됐지만 {self.email} 계정이 아닙니다 — 프로필을 확인하세요")
