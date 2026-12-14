@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import time
 import urllib.parse
+from datetime import date, timedelta
 from typing import Any
 
 import requests
@@ -101,7 +102,7 @@ def _site_domain(site: str) -> str:
     return tables.bare_domain(site.split(":", 1)[1] if site.startswith("sc-domain:") else site)
 
 
-def search(found: list[Account], period: str, domain: str, wanted: str = "") -> dict[str, Any]:
+def search(found: list[Account], period: str, domain: str, wanted: str = "", today: date | None = None) -> dict[str, Any]:
     """Search Console. `wanted`(clients.json 의 search_property)가 있으면 그 속성만 씁니다."""
     domain = tables.bare_domain(domain)
     candidates: dict[str, Account] = {}
@@ -139,6 +140,16 @@ def search(found: list[Account], period: str, domain: str, wanted: str = "") -> 
             if key == "current":
                 return {"error": f"Search Console 에 {month} 데이터가 없습니다(0건으로 적지 않습니다)."}
             continue  # 전월이 없으면 당월 값만 남깁니다.
+        if key == "current" and (today or date.today()) <= date.fromisoformat(span["end"]) + timedelta(days=5):
+            # 확정 데이터는 2~3일 늦게 들어옵니다. 말일까지 안 찼으면 한 달치인 것처럼 쓰지 않습니다.
+            # (달이 끝난 지 오래면 보지 않습니다. 노출이 없던 날은 원래 행이 없기 때문입니다.)
+            days = account.call("POST", f"{SEARCH}/sites/{urllib.parse.quote(prop, safe='')}/searchAnalytics/query",
+                                json={"startDate": span["start"], "endDate": span["end"], "dataState": "final",
+                                      "dimensions": ["date"], "rowLimit": 100}).get("rows", [])
+            last = max((str(day["keys"][0]) for day in days), default="")
+            if last < span["end"]:
+                return {"error": f"Search Console 이 아직 {last or '첫날 이전'}까지만 집계됐습니다"
+                                 "(말일 확정까지 2~3일 걸립니다). 며칠 뒤 '다시 생성'하면 들어갑니다."}
         row = rows[0]
         out[key] = {**span, "clicks": row["clicks"], "impressions": row["impressions"], "ctr": row["ctr"],
                     "position": row["position"]}

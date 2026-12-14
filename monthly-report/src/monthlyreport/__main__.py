@@ -64,6 +64,9 @@ def main(argv: list[str] | None = None) -> int:
         if name in ("export", "studio"):
             sub.add_argument("out", type=Path, nargs="?", default=Path("."))
     commands.add_parser("queue")
+    sub = commands.add_parser("enqueue")
+    sub.add_argument("period", nargs="?", default="")
+    sub.add_argument("--dry", action="store_true", help="행을 만들지 않고 대상만 보여 줍니다")
     sub = commands.add_parser("start")
     sub.add_argument("row")
     sub = commands.add_parser("deliver")
@@ -76,12 +79,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        if args.command in ("queue", "start", "deliver", "fail"):
+        if args.command in ("queue", "enqueue", "start", "deliver", "fail"):
             from . import notion_source, requests_queue
 
             notion = notion_source.client()
             if args.command == "queue":
                 out: object = requests_queue.pending(notion)
+            elif args.command == "enqueue":
+                out = requests_queue.enqueue(notion, args.period, args.dry)
             elif args.command == "start":
                 out = requests_queue.start(notion, args.row)
             elif args.command == "deliver":

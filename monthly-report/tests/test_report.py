@@ -416,8 +416,9 @@ def test_soha_collector_learns_domain_from_the_account():
 class FakeGoogle:
     """Google API 흉내. 계정마다 보이는 Search Console 속성과 GA4 속성이 다릅니다."""
 
-    def __init__(self, label, sites=(), properties=None, empty_previous=False):
+    def __init__(self, label, sites=(), properties=None, empty_previous=False, last_day="2026-11-30"):
         self.label, self.sites, self.properties, self.empty_previous = label, sites, properties or {}, empty_previous
+        self.last_day = last_day
         self.queries = []
 
     def call(self, method, url, **kwargs):
@@ -425,6 +426,8 @@ class FakeGoogle:
             return {"siteEntry": [{"siteUrl": site, "permissionLevel": "siteFullUser"} for site in self.sites]}
         if "searchAnalytics" in url:
             body = kwargs["json"]
+            if "dimensions" in body:
+                return {"rows": [{"keys": [self.last_day]}]}
             self.queries.append((body["startDate"], body["endDate"]))
             if body["startDate"] == "2026-10-01":
                 return {} if self.empty_previous else {"rows": [{"clicks": 2169, "impressions": 97162,
@@ -491,5 +494,12 @@ def test_google_collector_never_turns_missing_into_zero():
     assert chosen["property"] == "sc-domain:shesmedi.co.kr"
     first_month = FakeGoogle("growth", sites=["https://shesmedi.co.kr/"], empty_previous=True)
     assert "previous" not in google_source.search([first_month], "2026-11", "shesmedi.co.kr")
+    early = FakeGoogle("growth", sites=["https://shesmedi.co.kr/"], last_day="2026-11-28")  # 매월 1일 새벽
+    from datetime import date
+
+    first = google_source.search([early], "2026-11", "shesmedi.co.kr", today=date(2026, 12, 1))
+    assert "2026-11-28까지만" in first["error"]
+    # 달이 끝난 지 오래면 마지막 날에 노출이 없었던 것일 뿐입니다.
+    assert "current" in google_source.search([early], "2026-11", "shesmedi.co.kr", today=date(2026, 12, 14))
     with pytest.raises(google_source.GoogleAccessError, match="연결 설정"):
         google_source.accounts({})

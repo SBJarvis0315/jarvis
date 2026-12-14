@@ -52,6 +52,42 @@ def _text(value: str) -> dict[str, Any]:
     return {"rich_text": [{"type": "text", "text": {"content": value[:TEXT_LIMIT]}}] if value else []}
 
 
+def enqueue(notion: Client, period: str = "", dry: bool = False) -> dict[str, Any]:
+    """위키 프로젝트 중 상태가 '진행 중'이고 팀이 Medical 인 고객사마다 그 달의 요청 행을 만듭니다.
+
+    같은 고객사·같은 달의 행이 이미 있으면 만들지 않습니다(두 번 돌려도 안전).
+    """
+    from . import notion_source
+
+    period = parse_period(period)
+    existing: set[tuple[str, str]] = set()
+    for row in notion.rows(DATA_SOURCE):
+        props = row["properties"]
+        try:
+            existing.add((notion_source.squash(plain(props.get("고객사"))), parse_period(plain(props.get("집계 월")))))
+        except ValueError:
+            continue
+    created, skipped = [], []
+    for row in notion.rows(notion_source.PROJECTS):
+        props = row["properties"]
+        name = plain(props.get("프로젝트 이름"))
+        teams = [item["name"] for item in props.get("팀", {}).get("multi_select", [])]
+        if not name or "템플릿" in name or plain(props.get("상태")) != "진행 중" or "Medical" not in teams:
+            continue
+        if (notion_source.squash(name), period) in existing:
+            skipped.append(name)
+            continue
+        if not dry:
+            notion.call("POST", "/pages", json={
+                "parent": {"type": "data_source_id", "data_source_id": DATA_SOURCE},
+                "properties": {"고객사": {"title": [{"type": "text", "text": {"content": name}}]},
+                               "집계 월": _text(period), "상태": {"select": {"name": "요청"}},
+                               "요청 메모": _text("매월 자동 생성")}})
+        existing.add((notion_source.squash(name), period))
+        created.append(name)
+    return {"period": period, "created": created, "already": skipped}
+
+
 def pending(notion: Client) -> list[dict[str, Any]]:
     out = []
     for row in notion.rows(DATA_SOURCE):
