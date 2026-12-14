@@ -672,3 +672,10 @@ def test_web_captures_allow_manual_extras_up_to_ten(full_work):
     soha = [line for line in work["data"]["soha"].splitlines() if line.strip()]
     work["data"]["soha"] = "\n".join(soha[:1] * 4)
     assert any("soha는 실측 대표 사례 3장까지" in item for item in validate.validate(work).fails)
+
+
+def test_dash_in_rank_column_means_no_rank():
+    for text in ("-", " - ", "–", "—", "없음", "미노출", ""):
+        assert notion_source.no_rank(text) == ""
+    for text in ("3위", "SERP 2 페이지", "1-3위"):
+        assert notion_source.no_rank(text) == text
