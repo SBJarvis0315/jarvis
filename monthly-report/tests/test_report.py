@@ -851,3 +851,27 @@ def test_soha_now_hides_account_and_lists_retries(monkeypatch):
     monkeypatch.setattr(soha_now.subprocess, "run", lambda *a, **k: fake)
     out = soha_now.run(["가", "나"], day=dt.date(2026, 12, 1))
     assert out["retry"] == ["나"] and "s3cret" not in json.dumps(out)
+
+
+def test_soha_now_logs_only_real_run_days():
+    import datetime as dt
+
+    from monthlyreport import soha_now
+
+    class Fake:
+        def __init__(self):
+            self.sent = []
+
+        def call(self, method, path, json=None):
+            self.sent.append(json)
+
+    fake = Fake()
+    assert "logged" not in soha_now.log(fake, {"day": "실행일 아님", "dry": False, "stopped": "x"})
+    assert "logged" not in soha_now.log(fake, {"day": "말일", "dry": True, "results": []})
+    out = {"day": "말일", "dry": False, "others": [], "retry": ["나"], "results": [
+        {"client": "가", "result": "분석 시작 확인", "detail": "3%"}, {"client": "나", "result": "확인 필요"}]}
+    assert soha_now.log(fake, out)["logged"] is True and len(fake.sent) == 1
+    fields = soha_now.log_fields(out, dt.datetime(2026, 12, 31, 0, 5, tzinfo=soha_now.KST))
+    assert fields["결과"]["select"]["name"] == "확인 필요" and fields["새로 누름"]["number"] == 1
+    failed = soha_now.log_fields({"day": "1일", "stopped": "로그인 실패"}, dt.datetime(2027, 1, 1, 0, 5, tzinfo=soha_now.KST))
+    assert failed["결과"]["select"]["name"] == "실패" and "로그인" in failed["상세"]["rich_text"][0]["text"]["content"]
