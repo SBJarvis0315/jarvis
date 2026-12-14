@@ -402,3 +402,75 @@ def test_soha_collector_refuses_other_month_and_unpinned_site():
     fake.site = {"id": "other", "domain": "shesmedi.co.kr"}
     with pytest.raises(soha_source.SohaAccessError, match="고정"):
         soha_source.collect(fake, "2026-11", "shesmedi.co.kr")
+
+
+class FakeGoogle:
+    """Google API 흉내. 계정마다 보이는 Search Console 속성과 GA4 속성이 다릅니다."""
+
+    def __init__(self, label, sites=(), properties=None, empty_previous=False):
+        self.label, self.sites, self.properties, self.empty_previous = label, sites, properties or {}, empty_previous
+        self.queries = []
+
+    def call(self, method, url, **kwargs):
+        if url.endswith("/sites"):
+            return {"siteEntry": [{"siteUrl": site, "permissionLevel": "siteFullUser"} for site in self.sites]}
+        if "searchAnalytics" in url:
+            body = kwargs["json"]
+            self.queries.append((body["startDate"], body["endDate"]))
+            if body["startDate"] == "2026-10-01":
+                return {} if self.empty_previous else {"rows": [{"clicks": 2169, "impressions": 97162,
+                                                                    "ctr": 2169 / 97162, "position": 4.8}]}
+            return {"rows": [{"clicks": 3144, "impressions": 171087, "ctr": 3144 / 171087, "position": 4.8}]}
+        if url.endswith(":runReport"):
+            body = kwargs["json"]
+            october = body["dateRanges"][0]["startDate"] == "2026-10-01"
+            if "dimensions" in body:
+                names = ["Organic Search"] if october else ["Organic Search", "Direct"]
+                return {"rows": [{"dimensionValues": [{"value": name}], "metricValues": [{"value": "900" if october else "1300"}]}
+                                 for name in names]}
+            values = ["900", "950", "750", "1800", "1300", "0.72", "15"]
+            if october:
+                values = ["800", "850", "700", "1600", "1100", "0.7", "12"]
+            return {"rows": [{"metricValues": [{"value": value} for value in values]}]}
+        raise AssertionError(url)
+
+    def pages(self, url, key):
+        if key == "accountSummaries":
+            return [{"propertySummaries": [{"property": f"properties/{prop}"} for prop in self.properties]}]
+        prop = url.split("/properties/")[1].split("/")[0]
+        return [{"webStreamData": {"defaultUri": self.properties[prop]}}]
+
+
+def test_google_collector_finds_property_across_two_accounts():
+    from monthlyreport import google_source
+
+    growth = FakeGoogle("growth", sites=["https://other.co.kr/"], properties={"111": "https://other.co.kr"})
+    medical = FakeGoogle("medical", sites=["https://www.shesmedi.co.kr/blog/", "https://other.co.kr/"],
+                         properties={"222": "https://www.shesmedi.co.kr", "111": "https://other.co.kr"})
+    settings = {"domain": "shesmedi.co.kr", "google": "auto"}
+    raw = google_source.collect([growth, medical], "2026-11", settings)
+    assert raw["search"]["property"] == "https://www.shesmedi.co.kr/blog/"
+    assert medical.queries == [("2026-10-01", "2026-10-31"), ("2026-11-01", "2026-11-30")]  # 1일부터 말일까지
+    assert raw["ga"]["property_id"] == "222"
+    direct = next(item for item in raw["ga"]["channels"] if item["name"] == "Direct")
+    assert direct == {"name": "Direct", "previous": 0.0, "current": 1300.0}
+    fields, notes = googlemath.search_table(raw["search"], "2026-11")
+    assert "+76.1%" in fields["search"] and not notes
+    fields, notes = googlemath.ga_tables(raw["ga"], "2026-11")
+    assert "72.00%" in fields["ga"] and not notes
+
+
+def test_google_collector_never_turns_missing_into_zero():
+    from monthlyreport import google_source
+
+    nobody = FakeGoogle("growth", sites=["https://other.co.kr/"], properties={"111": "https://other.co.kr"})
+    raw = google_source.collect([nobody], "2026-11", {"domain": "shesmedi.co.kr"})
+    assert "미확인" in raw["search"]["error"] and "미확인" in raw["ga"]["error"]
+    two = FakeGoogle("growth", sites=["https://www.shesmedi.co.kr/blog/", "sc-domain:shesmedi.co.kr"])
+    assert "여러 개" in google_source.search([two], "2026-11", "shesmedi.co.kr")["error"]
+    chosen = google_source.search([two], "2026-11", "shesmedi.co.kr", "sc-domain:shesmedi.co.kr")
+    assert chosen["property"] == "sc-domain:shesmedi.co.kr"
+    first_month = FakeGoogle("growth", sites=["https://shesmedi.co.kr/"], empty_previous=True)
+    assert "previous" not in google_source.search([first_month], "2026-11", "shesmedi.co.kr")
+    with pytest.raises(google_source.GoogleAccessError, match="연결 설정"):
+        google_source.accounts({})

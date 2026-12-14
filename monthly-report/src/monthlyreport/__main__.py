@@ -56,8 +56,8 @@ def main(argv: list[str] | None = None) -> int:
         sub = commands.add_parser(name)
         sub.add_argument("client")
         sub.add_argument("period")
-        # soha 는 원본 파일을 생략하면 고객사 소하 계정으로 직접 읽어 옵니다.
-        sub.add_argument("source", type=Path, nargs="?" if name == "soha" else None)
+        # soha·google 은 원본 파일을 생략하면 직접 읽어 옵니다.
+        sub.add_argument("source", type=Path, nargs="?" if name in ("soha", "google") else None)
     for name in ("check", "export", "studio", "adopt"):
         sub = commands.add_parser(name)
         sub.add_argument("file", type=Path)
@@ -131,6 +131,22 @@ def main(argv: list[str] | None = None) -> int:
                               "questions": len(current["prompts"]), "summary": current["summary"],
                               "warnings": source["warnings"]}, ensure_ascii=False, indent=1))
             return 0
+        if args.command == "google" and args.source is None:
+            from . import google_source
+
+            try:
+                raw = google_source.collect(google_source.accounts(), args.period, workspace.profile(args.client))
+            except google_source.GoogleAccessError as exc:
+                path = workspace.save_source(args.client, args.period, "google", {"warnings": [f"Google: {exc}"]})
+                print(json.dumps({"saved": str(path), "skipped": str(exc)}, ensure_ascii=False, indent=1))
+                return 2
+            source = workspace.convert("google", raw, args.client, args.period)
+            path = workspace.save_source(args.client, args.period, "google", source)
+            print(json.dumps({"saved": str(path), "fields": sorted(source["data"]),
+                              "search": raw.get("search", {}).get("property"),
+                              "ga": raw.get("ga", {}).get("property_id"),
+                              "warnings": source["warnings"]}, ensure_ascii=False, indent=1))
+            return 2 if source["warnings"] else 0
         if args.command in ("soha", "google", "web", "prose"):
             raw = json.loads(args.source.read_text(encoding="utf-8-sig"))
             source = workspace.convert(args.command, raw, args.client, args.period, args.source.resolve().parent)
