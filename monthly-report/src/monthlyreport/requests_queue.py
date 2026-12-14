@@ -67,6 +67,9 @@ def enqueue(notion: Client, period: str = "", dry: bool = False) -> dict[str, An
             existing.add((notion_source.squash(plain(props.get("고객사"))), parse_period(plain(props.get("집계 월")))))
         except ValueError:
             continue
+    # 표에 '담당자'(사람) 칸이 있으면 프로젝트의 담당자를 그대로 옮겨 적습니다. 칸이 없으면 아무것도 하지 않습니다.
+    schema = notion.call("GET", f"/data_sources/{DATA_SOURCE}").get("properties", {})
+    owner_column = schema.get("담당자", {}).get("type") == "people"
     created, skipped = [], []
     for row in notion.rows(notion_source.PROJECTS):
         props = row["properties"]
@@ -78,11 +81,14 @@ def enqueue(notion: Client, period: str = "", dry: bool = False) -> dict[str, An
             skipped.append(name)
             continue
         if not dry:
+            fields = {"고객사": {"title": [{"type": "text", "text": {"content": name}}]},
+                      "집계 월": _text(period), "상태": {"select": {"name": "요청"}},
+                      "요청 메모": _text("매월 자동 생성")}
+            owners = [{"object": "user", "id": person["id"]} for person in props.get("담당자", {}).get("people", [])]
+            if owner_column and owners:
+                fields["담당자"] = {"people": owners}
             notion.call("POST", "/pages", json={
-                "parent": {"type": "data_source_id", "data_source_id": DATA_SOURCE},
-                "properties": {"고객사": {"title": [{"type": "text", "text": {"content": name}}]},
-                               "집계 월": _text(period), "상태": {"select": {"name": "요청"}},
-                               "요청 메모": _text("매월 자동 생성")}})
+                "parent": {"type": "data_source_id", "data_source_id": DATA_SOURCE}, "properties": fields})
         existing.add((notion_source.squash(name), period))
         created.append(name)
     return {"period": period, "created": created, "already": skipped}

@@ -15,6 +15,7 @@ const SERVICES = {
   // AI 는 ‘비컴 성형외과’처럼 띄어 쓰기도 합니다. 글자 사이 공백만 허용해 같은 이름으로 봅니다.
   const BRAND_SOURCE = [...(BRAND || '').replace(/\s+/g, '')].map(ch => ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s*');
   const brandPattern = BRAND_SOURCE ? new RegExp(BRAND_SOURCE) : null;
+  const BOX = 'outline:3px solid #e11d2e;outline-offset:3px;border-radius:4px';
   const jobs = JSON.parse(process.env.JOBS || '[]');
   const browser = await chromium.launch();
   const blocked = new Set();  // 로그인 없이는 더 못 쓰게 막힌 서비스는 남은 질문을 바로 건너뜁니다.
@@ -60,19 +61,33 @@ const SERVICES = {
       }) || '', DOMAIN || '').catch(() => '');
       if (!mentioned && !cited) { skip('답변에 브랜드 언급이나 자사 인용이 없습니다.'); continue; }
 
-      // 브랜드명이 처음 나오는 줄이 보이게만 화면을 맞춥니다.
-      if (mentioned) {
-        await answer.evaluate((node, source) => {
+      // 우리 고객사가 나온 자리(브랜드명, 자사 사이트 링크)에 빨간 테두리를 두르고, 처음 나오는 곳이 보이게 화면을 맞춥니다.
+      // 답변 글자는 바꾸지 않고 테두리만 더합니다.
+      await answer.evaluate((node, [source, domain, style]) => {
+        const marks = [];
+        if (source) {
           const brand = new RegExp(source);
           const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
-          while (walker.nextNode()) {
-            if (brand.test(walker.currentNode.nodeValue)) {
-              walker.currentNode.parentElement.scrollIntoView({ block: 'center' });
-              return;
-            }
+          const found = [];
+          while (walker.nextNode()) if (brand.test(walker.currentNode.nodeValue)) found.push(walker.currentNode);
+          for (const text of found) {
+            const match = brand.exec(text.nodeValue);
+            const range = document.createRange();
+            range.setStart(text, match.index);
+            range.setEnd(text, match.index + match[0].length);
+            const span = document.createElement('span');
+            span.style.cssText = style;
+            try { range.surroundContents(span); marks.push(span); } catch (error) { /* 감쌀 수 없는 자리는 넘어갑니다 */ }
           }
-        }, BRAND_SOURCE);
-      }
+        }
+        for (const link of node.querySelectorAll('a[href^="http"]')) {
+          try {
+            const host = new URL(link.href).hostname.replace(/^www\./, '');
+            if (domain && (host === domain || host.endsWith('.' + domain))) { link.style.cssText += ';' + style; marks.push(link); }
+          } catch (error) { /* 주소가 아닌 링크 */ }
+        }
+        (marks.find(mark => mark.getBoundingClientRect().height) || marks[0])?.scrollIntoView({ block: 'center' });
+      }, [mentioned ? BRAND_SOURCE : '', DOMAIN || '', BOX]);
       await page.waitForTimeout(1200);
       await page.screenshot({ path: job.file, type: 'jpeg', quality: 82 });
       console.log('SHOT ' + JSON.stringify({ file: job.file, mentioned, cited }));
