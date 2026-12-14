@@ -160,6 +160,12 @@ def find_planners(notion: Client, page: str) -> dict[str, str]:
     return out
 
 
+def no_rank(text: str) -> str:
+    """노출내역 칸의 '-'·'–'·'없음' 같은 표시는 순위가 없다는 뜻입니다. 빈 값으로 돌려줍니다."""
+    value = text.strip()
+    return "" if not value.strip("-–—−ㅡxX· ") or value in ("없음", "미노출", "순위 없음", "N/A", "n/a") else value
+
+
 def plan_kind(label: str) -> str:
     """'롱폼 콘텐츠'·'네이버 OSMU' 같은 기본정보의 표기를 리포트 유형으로 바꿉니다."""
     text = squash(label)
@@ -319,7 +325,7 @@ def collect(notion: Client, name: str, period: str) -> dict[str, Any]:
         planned = plain(props.get("발행 예정일"))[:10]
         if planned and not start.isoformat() <= planned <= end.isoformat():
             warnings.append(f"콘텐츠 플래너: ‘{title}’의 발행 예정일({planned})이 {period} 밖입니다. 실제 발행일을 확인하세요.")
-        rank, capture = plain(props.get("노출내역")), ""
+        rank, capture = no_rank(plain(props.get("노출내역"))), ""
         urls = _images(notion, row["id"])
         if urls:
             fetched = _fetch_image(urls[0])
