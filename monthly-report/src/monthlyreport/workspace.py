@@ -177,6 +177,12 @@ def assemble(client: str, period: str) -> tuple[dict[str, Any], Path]:
                 data[name] = before
         if old.get("data", {}).get("remarks"):  # 특이사항은 사람만 쓰는 칸입니다.
             data["remarks"] = old["data"]["remarks"]
+        if old.get("manualWeb"):  # 사람이 넣고 뺀 AI 웹 답변 캡처 목록은 다시 수집해도 그대로 둡니다.
+            data["web"] = old.get("data", {}).get("web", "")
+            for cells in tables.parse("web", data["web"]):
+                if len(cells) > 3 and cells[3] in old.get("assets", {}):
+                    assets[cells[3]] = old["assets"][cells[3]]
+            warnings = [note for note in warnings if not note.startswith("AI 웹 답변:")]
     overrides: list[dict[str, Any]] = []
     if previous.exists():  # 사람이 고친 수치도 남깁니다. 새로 읽은 값이 달라졌으면 알려 줍니다.
         overrides, notes = apply_overrides(data, old.get("overrides", []))
@@ -184,6 +190,8 @@ def assemble(client: str, period: str) -> tuple[dict[str, Any], Path]:
     work = {"version": 1, "data": data, "assets": assets, "warnings": list(dict.fromkeys(warnings)), "draft": draft}
     if overrides:
         work["overrides"] = overrides
+    if previous.exists() and old.get("manualWeb"):
+        work["manualWeb"] = True
     return work, home
 
 

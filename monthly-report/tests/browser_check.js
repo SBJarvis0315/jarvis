@@ -60,7 +60,7 @@ const assert = require('assert');
   await studio.keyboard.type('고친 문장. ');
   await frame.locator('#report-title').click();
   assert.notStrictEqual(await prose.innerText(), before);
-  assert.strictEqual(await studio.locator('aside li b').textContent(), '개선할 부분');
+  assert.strictEqual(await studio.locator('aside li b').first().textContent(), '개선할 부분');
   assert.strictEqual(await frame.locator('#gsc [contenteditable]').count(), 0);            // 수치는 보호
   await studio.locator('button', { hasText: '실행 취소' }).click();
   await studio.waitForTimeout(200);
@@ -100,6 +100,26 @@ const assert = require('assert');
   await remarks().click();
   await studio.keyboard.type('12월 둘째 주 휴진 일정이 있습니다.');
   await live().locator('#report-title').click();
+  // 캡처 넣기 — 기획 매니저가 직접 찍은 AI 답변 화면을 넣고 뺀다
+  const webCount = async () => live().locator('.evidence-panel[aria-label="AI 웹 답변"] figure').count();
+  const startCount = await webCount();
+  while (await studio.locator('aside button', { hasText: '빼기' }).count() > 2) {
+    await studio.locator('aside button', { hasText: '빼기' }).first().click();
+    await studio.waitForTimeout(400);
+  }
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+  await studio.locator('.capture button', { hasText: '캡처 넣기' }).click();
+  await studio.waitForTimeout(200);
+  assert.match(await studio.locator('#toast').innerText(), /질문을 적어/);                   // 질문 없이는 받지 않는다
+  await studio.locator('.capture input[placeholder^="AI에"]').fill('근처에서 진료 잘 보는 곳 알려줘');
+  await studio.locator('.capture input[type="file"]').setInputFiles({ name: 'gpt.png', mimeType: 'image/png', buffer: png });
+  await studio.locator('.capture button', { hasText: '캡처 넣기' }).click();
+  await studio.waitForTimeout(900);
+  const panel = live().locator('.evidence-panel[aria-label="AI 웹 답변"]');
+  assert.match(await panel.innerHTML(), /근처에서 진료 잘 보는 곳 알려줘/);
+  assert.match(await panel.innerHTML(), /ChatGPT/);
+  assert.match(await studio.locator('aside').innerText(), /ChatGPT · \d{4}-\d{2}-\d{2}/);
+  assert.ok(startCount >= 0);
   const [exported] = await Promise.all([studio.waitForEvent('download'), studio.locator('button', { hasText: '고객용 HTML 저장' }).click()]);
   const clientFile = path.join(dir, 'corrected-client.html');
   await exported.saveAs(clientFile);
@@ -109,6 +129,8 @@ const assert = require('assert');
   const corrected = await open('corrected-client.html');
   assert.strictEqual(await corrected.locator('#remarks').innerText(), '12월 둘째 주 휴진 일정이 있습니다.');
   assert.strictEqual(await corrected.locator('[data-num], .edit-only').count(), 0);
+  assert.match(await corrected.locator('.evidence-panel[aria-label="AI 웹 답변"]').innerHTML(), /근처에서 진료 잘 보는 곳 알려줘/);
+  assert.match(clientHtml, /manual-web-\d+\.jpg/);
   const plain = await open('full.html');
   assert.strictEqual(await plain.locator('#remarks-panel').count(), 0);                       // 비어 있으면 고객용에 칸이 없다
   const [saved] = await Promise.all([studio.waitForEvent('download'), studio.locator('button', { hasText: '편집본 저장' }).click()]);

@@ -592,3 +592,25 @@ def test_missing_evidence_areas_need_review(full_work):
     result = validate.validate(work)
     assert any("Soha 노출 사례" in item for item in result.reviews)
     assert any("AI 웹 답변" in item for item in result.reviews)
+
+
+def test_manual_captures_and_remarks_survive_regeneration(tmp_path, monkeypatch):
+    monkeypatch.setattr(workspace, "WORK", tmp_path)
+    monkeypatch.setattr(workspace, "profile", lambda client: {})
+    name, period = "쉬즈메디병원", "2026-11"
+    auto = {"data": {"web": "Gemini\t자동 질문\t2026-12-04\tweb-capture-1.jpg\t1\t"},
+            "assets": {"web-capture-1.jpg": "data:image/jpeg;base64,AAAA"},
+            "warnings": ["AI 웹 답변: ChatGPT 화면은 넣지 못했습니다(로그인 요구)."]}
+    workspace.save_source(name, period, "web", auto)
+    work, _ = workspace.assemble(name, period)
+    work["data"]["web"] += "\nChatGPT\t사람이 물은 질문\t2026-12-05\tmanual-web-1.jpg\t1\t"
+    work["assets"]["manual-web-1.jpg"] = "data:image/jpeg;base64,BBBB"
+    work["data"]["remarks"] = "12월 둘째 주 휴진"
+    work["manualWeb"] = True
+    workspace.adopt(work)
+    workspace.save_source(name, period, "web", {**auto, "data": {"web": "Gemini\t새 질문\t2026-12-06\tweb-capture-1.jpg\t1\t"}})
+    again, _ = workspace.assemble(name, period)
+    assert "사람이 물은 질문" in again["data"]["web"] and "새 질문" not in again["data"]["web"]
+    assert again["assets"]["manual-web-1.jpg"].endswith("BBBB") and again["manualWeb"] is True
+    assert again["data"]["remarks"] == "12월 둘째 주 휴진"
+    assert not any(note.startswith("AI 웹 답변:") for note in again["warnings"])

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from monthlyreport import render, tables
+from monthlyreport import render, tables, validate
 
 NODE = shutil.which("node")
 
@@ -46,3 +46,8 @@ def test_reports_in_a_real_browser(full_work, tmp_path):
     assert work["overrides"] == [{"field": "metrics", "label": tables.CITATION_KPI, "column": 2, "from": "18.36", "to": "19.1"}]
     row = next(cells for cells in tables.parse("metrics", work["data"]["metrics"]) if cells[0] == tables.CITATION_KPI)
     assert row[2] == "19.1"
+    # 사람이 넣은 캡처와 특이사항도 편집본에 남고, 검사를 통과하는 형식입니다.
+    assert work["manualWeb"] is True and work["data"]["remarks"]
+    manual = [cells for cells in tables.parse("web", work["data"]["web"]) if cells[3].startswith("manual-web-")]
+    assert len(manual) == 1 and manual[0][0] == "ChatGPT" and manual[0][3] in work["assets"]
+    assert not validate.validate(work).fails
