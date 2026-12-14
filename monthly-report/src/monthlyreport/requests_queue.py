@@ -68,8 +68,7 @@ def enqueue(notion: Client, period: str = "", dry: bool = False) -> dict[str, An
         except ValueError:
             continue
     # 표에 '담당자'(사람) 칸이 있으면 프로젝트의 담당자를 그대로 옮겨 적습니다. 칸이 없으면 아무것도 하지 않습니다.
-    schema = notion.call("GET", f"/data_sources/{DATA_SOURCE}").get("properties", {})
-    owner_column = schema.get("담당자", {}).get("type") == "people"
+    owner_column = columns(notion).get("담당자", {}).get("type") == "people"
     created, skipped = [], []
     for row in notion.rows(notion_source.PROJECTS):
         props = row["properties"]
@@ -116,8 +115,32 @@ def pending(notion: Client) -> list[dict[str, Any]]:
     return sorted(out, key=lambda item: item["status"] != "다시 생성")
 
 
+def columns(notion: Client) -> dict[str, Any]:
+    """표의 칸 목록. 팀이 칸을 더하거나 지워도 되도록, 쓰기 전에 실제로 있는 칸만 고릅니다."""
+    cached = getattr(notion, "_report_columns", None)
+    if cached is None:
+        cached = notion.call("GET", f"/data_sources/{DATA_SOURCE}").get("properties", {})
+        try:
+            notion._report_columns = cached
+        except AttributeError:
+            pass
+    return cached
+
+
 def update(notion: Client, row: str, **props: Any) -> None:
-    notion.call("PATCH", f"/pages/{row}", json={"properties": props})
+    known = columns(notion)
+    notion.call("PATCH", f"/pages/{row}", json={"properties": {name: value for name, value in props.items() if name in known}})
+
+
+def owners(notion: Client, client: str) -> list[dict[str, str]]:
+    """위키 프로젝트 표에 적힌 그 고객사의 담당자. 못 찾으면 빈 목록입니다(담당자 때문에 리포트를 멈추지 않습니다)."""
+    from . import notion_source
+
+    want = notion_source.squash(client)
+    for row in notion.rows(notion_source.PROJECTS):
+        if notion_source.squash(plain(row["properties"].get("프로젝트 이름"))) == want:
+            return [{"object": "user", "id": person["id"]} for person in row["properties"].get("담당자", {}).get("people", [])]
+    return []
 
 
 def start(notion: Client, row: str) -> dict[str, Any]:
@@ -127,7 +150,8 @@ def start(notion: Client, row: str) -> dict[str, Any]:
     client, period = plain(props.get("고객사")), parse_period(plain(props.get("집계 월")))
     info: dict[str, Any] = {"row": row, "client": client, "period": period,
                             "memo": plain(props.get("요청 메모")), "adopted": False}
-    files = props.get("고친 편집본", {}).get("files") or []
+    # 팀원이 고친 파일은 '편집본' 칸의 파일을 바꿔 올리면 됩니다('고친 편집본' 칸에 올린 것이 있으면 그것이 먼저).
+    files = props.get("고친 편집본", {}).get("files") or props.get("편집본", {}).get("files") or []
     if files:
         latest = files[-1]
         url = latest[latest["type"]]["url"]
@@ -170,7 +194,13 @@ def deliver(notion: Client, row: str, client: str, period: str) -> dict[str, Any
     target.write_text(render.studio_html(work), encoding="utf-8")
     upload_id = upload(notion, target, name)
     notes = [f"[내보내기 불가] {item}" for item in result.fails] + list(result.reviews) + workspace.override_notes(work)
-    update(notion, row, **{
+    extra: dict[str, Any] = {}
+    if columns(notion).get("담당자", {}).get("type") == "people":  # 비어 있을 때만 프로젝트 담당자를 적습니다.
+        current = notion.call("GET", f"/pages/{row}")["properties"].get("담당자", {}).get("people", [])
+        people = [] if current else owners(notion, work["data"]["client"])
+        if people:
+            extra["담당자"] = {"people": people}
+    update(notion, row, **extra, **{
         "편집본": {"files": [{"type": "file_upload", "file_upload": {"id": upload_id}, "name": name}]},
         "고친 편집본": {"files": []},
         "상태": {"select": {"name": "내보내기 불가" if result.fails else "검수 대기"}},
