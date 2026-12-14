@@ -138,7 +138,7 @@ def login(user: str, password: str, domain: str) -> Session:
         "state": secrets.token_urlsafe(12), "code_challenge": challenge, "code_challenge_method": "S256",
         "resource": f"{BASE}/api/mcp"})
     env = dict(os.environ, SOHA_ID=user, SOHA_PW=password, AUTH_URL=url, REDIRECT=REDIRECT,
-               SITE=tables.bare_domain(domain))
+               SITE=tables.bare_domain(domain) if domain else "")
     try:
         run = subprocess.run(["node", str(LOGIN_SCRIPT)], env=env, capture_output=True, text=True, timeout=240)
     except subprocess.TimeoutExpired as exc:
@@ -228,13 +228,14 @@ def read_analysis(session: Session, run: dict[str, Any], prompt_ids: list[str], 
     }
 
 
-def collect(session: Session, period: str, domain: str) -> dict[str, Any]:
+def collect(session: Session, period: str, domain: str = "") -> dict[str, Any]:
     """`workspace.convert('soha', …)` 에 그대로 넣는 원본. 당월 분석이 없으면 멈춥니다."""
     listed = session.tool("soha_list_sites")
-    wanted = tables.bare_domain(domain)
-    sites = [site for site in listed.get("sites", []) if tables.bare_domain(str(site.get("domain", ""))) == wanted]
-    if len(sites) != 1 or listed.get("pinnedSiteId") != sites[0]["id"]:
-        raise SohaAccessError(f"소하 연결이 {wanted} 사이트 하나로 고정돼 있지 않습니다.")
+    # 도메인을 따로 정해 두지 않았으면 이 고객사 소하 계정에 고정된 사이트의 도메인이 공식 도메인입니다.
+    sites = [site for site in listed.get("sites", []) if site.get("id") == listed.get("pinnedSiteId")]
+    wanted = tables.bare_domain(domain or (str(sites[0].get("domain", "")) if sites else ""))
+    if len(sites) != 1 or not wanted or tables.bare_domain(str(sites[0].get("domain", ""))) != wanted:
+        raise SohaAccessError(f"소하 연결이 {wanted or '이 고객사'} 사이트 하나로 고정돼 있지 않습니다.")
     site = sites[0]
     current = last_run(session, period)
     if not current:
@@ -250,7 +251,7 @@ def collect(session: Session, period: str, domain: str) -> dict[str, Any]:
     }
 
 
-def fetch(client: str, period: str, domain: str) -> dict[str, Any]:
+def fetch(client: str, period: str, domain: str = "") -> dict[str, Any]:
     """노션에서 계정 행을 찾아 로그인하고 두 달치를 읽어 옵니다."""
     notion = notion_source.client()
     _, page = notion_source.find_project(notion, client)

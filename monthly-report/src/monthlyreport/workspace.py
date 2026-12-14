@@ -38,6 +38,17 @@ def profile(client: str) -> dict[str, str]:
     return {}
 
 
+def domain_of(client: str, period: str) -> str:
+    """공식 도메인. clients.json 에 정해 둔 값이 먼저이고, 없으면 이번 달 소하 수집이 알아낸 값입니다."""
+    fixed = profile(client).get("domain", "")
+    if fixed:
+        return fixed
+    source = folder(client, period) / "sources" / "soha.json"
+    if source.exists():
+        return str(json.loads(source.read_text(encoding="utf-8")).get("domain") or "")
+    return ""
+
+
 def folder(client: str, period: str) -> Path:
     tables.split_period(period)
     safe = re.sub(r'[<>:"/\\|?*\x00-\x1f.]', "_", client).strip()
@@ -90,7 +101,7 @@ def convert(kind: str, raw: dict[str, Any], client: str, period: str, base: Path
     elif kind == "soha":
         domain = settings.get("domain") or raw.get("expected_domain") or ""
         if not domain:
-            raise ValueError("clients.json 에 이 고객사의 공식 도메인(domain)이 없습니다. 먼저 등록하세요.")
+            raise ValueError("이 고객사의 공식 도메인을 알 수 없습니다. 소하 원본에 expected_domain 을 적어 주세요.")
         try:
             result = sohamath.compute(raw.get("previous"), raw["current"], period=period, domain=domain,
                                       site_id=settings.get("soha_site_id", ""))
@@ -118,7 +129,10 @@ def convert(kind: str, raw: dict[str, Any], client: str, period: str, base: Path
                 warnings.append(f"{'Search Console' if name == 'search' else 'GA4'}: {exc}")
     else:
         raise ValueError(f"모르는 소스입니다: {kind}")
-    return {"data": data, "assets": assets, "warnings": warnings}
+    out: dict[str, Any] = {"data": data, "assets": assets, "warnings": warnings}
+    if kind == "soha" and data:
+        out["domain"] = tables.bare_domain(domain)  # Google 수집이 이 값을 씁니다.
+    return out
 
 
 def assemble(client: str, period: str) -> tuple[dict[str, Any], Path]:

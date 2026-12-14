@@ -52,7 +52,7 @@ src/monthlyreport/
   validate.py       검사: PASS / REVIEW / FAIL, 고객용 HTML 의 내부 정보 검사
   model.py          작업 파일 → 화면에 넣을 값(허용한 필드만)
   render.py         고객용 HTML · 편집본 HTML
-clients.json        고객사별 공식 도메인, 업종, Google 범위, 속성(비밀번호·토큰은 넣지 않습니다)
+clients.json        기본은 비어 있음. 자동으로 못 정하는 고객사만 예외(domain·search_property·ga_property)를 적습니다
 work/               고객사·월별 작업 폴더(저장소에 올리지 않습니다)
 ```
 

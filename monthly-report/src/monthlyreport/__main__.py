@@ -110,9 +110,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "soha" and args.source is None:
             from . import soha_source
 
-            domain = workspace.profile(args.client).get("domain", "")
-            if not domain:
-                raise ValueError("clients.json 에 이 고객사의 공식 도메인(domain)이 없습니다. 먼저 등록하세요.")
+            domain = workspace.profile(args.client).get("domain", "")  # 비어 있으면 소하 계정의 사이트에서 알아냅니다.
             try:
                 raw = soha_source.fetch(args.client, args.period, domain)
             except (soha_source.SohaAccessError, notion_source_error()) as exc:
@@ -126,7 +124,7 @@ def main(argv: list[str] | None = None) -> int:
             source = workspace.convert("soha", raw, args.client, args.period, folder)
             path = workspace.save_source(args.client, args.period, "soha", source)
             current = raw["current"]
-            print(json.dumps({"saved": str(path), "current": current["date"],
+            print(json.dumps({"saved": str(path), "domain": source.get("domain"), "current": current["date"],
                               "previous": (raw.get("previous") or {}).get("date"),
                               "questions": len(current["prompts"]), "summary": current["summary"],
                               "warnings": source["warnings"]}, ensure_ascii=False, indent=1))
@@ -135,7 +133,11 @@ def main(argv: list[str] | None = None) -> int:
             from . import google_source
 
             try:
-                raw = google_source.collect(google_source.accounts(), args.period, workspace.profile(args.client))
+                settings = {**workspace.profile(args.client), "domain": workspace.domain_of(args.client, args.period)}
+                if not settings["domain"]:
+                    raise google_source.GoogleAccessError(
+                        "이 고객사의 공식 도메인을 알 수 없어 Google 속성을 찾지 못했습니다. 소하 수집이 먼저 성공해야 합니다.")
+                raw = google_source.collect(google_source.accounts(), args.period, settings)
             except google_source.GoogleAccessError as exc:
                 path = workspace.save_source(args.client, args.period, "google", {"warnings": [f"Google: {exc}"]})
                 print(json.dumps({"saved": str(path), "skipped": str(exc)}, ensure_ascii=False, indent=1))

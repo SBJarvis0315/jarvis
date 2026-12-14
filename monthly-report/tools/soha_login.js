@@ -29,9 +29,13 @@ const { chromium } = require('playwright');
     // 이 고객사 사이트 하나로 고정
     await page.locator('button:has-text("전체 사이트")').first().click().catch(() => {});
     await page.waitForTimeout(600);
-    const option = page.locator(`[role="option"]:has-text("${SITE}"), li:has-text("${SITE}"), div[role="menuitem"]:has-text("${SITE}")`).first();
-    if (!(await option.count())) return await stop(`이 소하 계정에 ${SITE} 사이트가 없습니다.`);
-    await option.click();
+    // SITE 가 비어 있으면 이 계정의 사이트가 하나뿐일 때만 그 사이트로 고정합니다.
+    const all = page.locator('[role="option"], [role="menuitem"]');
+    const names = (await all.allTextContents()).map(text => text.trim()).filter(text => text && !text.includes('전체 사이트'));
+    const matches = SITE ? names.filter(text => text.includes(SITE)) : names;
+    if (!matches.length) return await stop(SITE ? `이 소하 계정에 ${SITE} 사이트가 없습니다.` : '이 소하 계정에 등록된 사이트가 없습니다.');
+    if (matches.length > 1) return await stop('이 소하 계정에 사이트가 여러 개입니다. clients.json 에 이 고객사의 domain 을 정해 주세요: ' + matches.join(', '));
+    await all.filter({ hasText: matches[0] }).first().click();
     await page.waitForTimeout(600);
 
     // 읽기 전용

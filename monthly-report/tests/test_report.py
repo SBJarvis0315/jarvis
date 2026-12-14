@@ -399,9 +399,18 @@ def test_soha_collector_refuses_other_month_and_unpinned_site():
     with pytest.raises(soha_source.SohaAccessError, match="2026-09"):
         soha_source.collect(FakeSoha(), "2026-09", "shesmedi.co.kr")
     fake = FakeSoha()
-    fake.site = {"id": "other", "domain": "shesmedi.co.kr"}
+    fake.site = {"id": "site-1", "domain": "other.co.kr"}
     with pytest.raises(soha_source.SohaAccessError, match="고정"):
         soha_source.collect(fake, "2026-11", "shesmedi.co.kr")
+
+
+def test_soha_collector_learns_domain_from_the_account():
+    from monthlyreport import soha_source
+
+    raw = soha_source.collect(FakeSoha(), "2026-11")  # 도메인을 정해 두지 않은 고객사
+    assert raw["expected_domain"] == "shesmedi.co.kr"
+    source = workspace.convert("soha", raw, "어느병원", "2026-11")
+    assert source["domain"] == "shesmedi.co.kr" and "metrics" in source["data"]
 
 
 class FakeGoogle:
