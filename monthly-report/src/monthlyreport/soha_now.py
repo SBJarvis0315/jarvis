@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo
 SCRIPT = Path(__file__).resolve().parents[2] / "tools" / "soha_run_now.js"
 KST = ZoneInfo("Asia/Seoul")
 RETRY = ("확인 필요", "보류", "실패")  # 다음 재시도 때 다시 볼 결과
+LOG = "43668fa2-06ff-818b-a8f0-000b60eb322c"  # 자동화 운영센터 > 소하 1일 & 말일 분석 자동 실행 로그
 
 
 def today() -> dt.date:
@@ -74,3 +75,39 @@ def run(names: list[str], dry: bool = False, day: dt.date | None = None) -> dict
             return {**out, "stopped": line[5:]}
     tail = text.strip().splitlines()[-1][:160] if text.strip() else "출력 없음"
     return {**out, "stopped": "소하 실행 결과를 읽지 못했습니다: " + tail}
+
+
+def log_fields(out: dict[str, Any], now: dt.datetime) -> dict[str, Any]:
+    """실행 결과 한 건을 로그 표의 한 줄로 바꿉니다. 계정 값은 결과에 애초에 들어 있지 않습니다."""
+    results = out.get("results", [])
+    started = sum(1 for item in results if item.get("result") == "분석 시작 확인")
+    retry = out.get("retry", [])
+    if "stopped" in out:
+        verdict, detail = "실패", out["stopped"]
+    else:
+        verdict = "확인 필요" if retry else ("성공" if started else "할 일 없음")
+        lines = [f"{item['client']} — {item.get('result', '')}" + (f"({item['detail']})" if item.get("detail") else "")
+                 for item in results]
+        if out.get("others"):
+            lines.append("프로젝트가 없는 사이트(누르지 않음): " + ", ".join(out["others"]))
+        detail = "\n".join(lines)
+
+    def text(value: str) -> dict[str, Any]:
+        return {"rich_text": [{"type": "text", "text": {"content": value[:1900]}}]} if value else {"rich_text": []}
+
+    return {"실행": {"title": [{"type": "text", "text": {"content": f"{now:%Y-%m-%d %H:%M} {out['day']}"}}]},
+            "실행일시": {"date": {"start": now.replace(microsecond=0).isoformat()}},
+            "구분": {"select": {"name": out["day"]}}, "결과": {"select": {"name": verdict}},
+            "새로 누름": {"number": started}, "확인 필요 고객사": text(", ".join(retry)), "상세": text(detail)}
+
+
+def log(notion: Any, out: dict[str, Any]) -> dict[str, Any]:
+    """1일·말일의 실제 실행만 노션 로그 표에 남깁니다(시험 실행과 실행일이 아닌 날은 남기지 않습니다)."""
+    if out.get("dry") or out.get("day") not in ("1일", "말일"):
+        return out
+    try:
+        notion.call("POST", "/pages", json={"parent": {"type": "data_source_id", "data_source_id": LOG},
+                                            "properties": log_fields(out, dt.datetime.now(KST))})
+        return {**out, "logged": True}
+    except Exception as exc:  # 로그를 못 남겨도 실행 결과 보고는 그대로 합니다.
+        return {**out, "logged": False, "log_error": str(exc)[:160]}

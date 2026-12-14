@@ -116,8 +116,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "soha-now":
             from . import notion_source, soha_now
 
-            names = soha_now.targets(notion_source.client())
-            print(json.dumps(soha_now.run(names, args.dry), ensure_ascii=False, indent=1))
+            notion = notion_source.client()
+            out = soha_now.log(notion, soha_now.run(soha_now.targets(notion), args.dry))
+            print(json.dumps(out, ensure_ascii=False, indent=1))
             return 0
         if args.command == "clients":
             from . import notion_source
