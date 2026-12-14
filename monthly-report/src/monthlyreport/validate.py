@@ -208,9 +208,18 @@ def internal_words(text: str) -> list[str]:
     return [word for word in INTERNAL_WORDS if word in text]
 
 
-def leaks(html: str) -> list[str]:
-    """고객용 HTML 소스에 남은 내부 정보. 이미지 데이터는 빼고 봅니다."""
+#: 작업 내역(발행 전 양식)에서는 정상적으로 쓰는 말이라 내부 표현으로 보지 않습니다.
+SETUP_ALLOWED = ("권한", "테스트", "인증", "연결된", "수집")
+
+
+def leaks(html: str, allowed: list[str] | tuple[str, ...] = ()) -> list[str]:
+    """고객용 HTML 소스에 남은 내부 정보. 이미지 데이터는 빼고 봅니다.
+
+    allowed: 기획 매니저가 참고 자료로 직접 넣은 문서 주소. 그 주소 자체만 검사에서 뺍니다.
+    """
     text = re.sub(r"data:image/[a-z]+;base64,[A-Za-z0-9+/=]+", "", html)
+    for url in sorted(allowed, key=len, reverse=True):
+        text = text.replace(url, "")
     found = []
     for label, pattern in LEAK_PATTERNS:
         match = re.search(pattern, text)
@@ -310,8 +319,14 @@ def validate(work: Any) -> Result:
                 f"AI 웹 답변 캡처({cells[0]}, {cells[2]})의 확인일이 집계 월보다 많이 늦습니다. 써도 되는지 확인하세요."
             )
 
-    # ── 소하 수치가 있으면 두 증빙 영역은 필수입니다 ──
-    if data.get("metrics", "").strip():
+    setup = data.get("mode", "") == tables.SETUP
+    if data.get("mode", "") not in ("", tables.SETUP):
+        result.fails.append(f"양식(mode) 값을 알 수 없습니다: {data.get('mode')!r}")
+    if setup:
+        _check_setup(data, result)
+
+    # ── 소하 수치가 있으면 두 증빙 영역은 필수입니다(발행 전 양식은 출발선 수치만 싣습니다) ──
+    if data.get("metrics", "").strip() and not setup:
         for field_name, label in (("soha", "Soha 노출 사례"), ("web", "AI 웹 답변")):
             if tables.parse(field_name, data.get(field_name, "")):
                 continue
@@ -320,7 +335,8 @@ def validate(work: Any) -> Result:
             result.reviews.append(f"‘{label}’에 실제 답변 캡처가 없어 그 칸 없이 만들었습니다. 필요하면 캡처를 넣어 주세요.")
 
     # ── 자료가 전혀 없으면 완료가 아닙니다 ──
-    if not any(data.get(name, "").strip() for name in ("metrics", "prompts", "search", "ga", "gaChannels", "published")):
+    measured = ("metrics", "prompts", "search", "ga", "gaChannels", "published")
+    if not setup and not any(data.get(name, "").strip() for name in measured):
         result.fails.append("실측 자료가 하나도 없습니다. 빈 리포트는 완료로 처리하지 않습니다.")
 
     for item in warnings:
@@ -329,8 +345,9 @@ def validate(work: Any) -> Result:
 
     # ── 고객이 볼 문구 ──
     known = known_numbers(data)
-    labels = {"achievement": "이번 달 성과", "improvement": "개선할 부분", "next": "다음 달에 할 일",
-              "plans": "개선 계획", "searchNote": "구글 검색 집계 메모", "gaNote": "GA4 집계 메모"}
+    labels = {"achievement": "이번 달 완료한 작업" if setup else "이번 달 성과",
+              "improvement": "진행 중인 작업" if setup else "개선할 부분", "next": "다음 달에 할 일",
+              "plans": "다음 달 계획" if setup else "개선 계획", "searchNote": "구글 검색 집계 메모", "gaNote": "GA4 집계 메모"}
     for name, label in labels.items():
         text = data.get(name, "")
         if name in tables.PROSE_FIELDS and not text.strip():
@@ -349,12 +366,40 @@ def validate(work: Any) -> Result:
     if words:
         result.reviews.append(f"‘발행 예정 콘텐츠’에 내부용 표현이 있습니다: {', '.join(words)}")
     if not tables.parse("plans", data.get("plans", "")):
-        result.reviews.append("개선 계획이 비어 있습니다.")
+        result.reviews.append("다음 달 계획이 비어 있습니다." if setup else "개선 계획이 비어 있습니다.")
     if not data.get("search", "").strip() and data.get("searchNote", "").strip():
         result.reviews.append("구글 검색 수치가 없는데 집계 메모만 있습니다. 화면에는 표시되지 않습니다.")
     if not (data.get("ga", "").strip() or data.get("gaChannels", "").strip()) and data.get("gaNote", "").strip():
         result.reviews.append("GA4 수치가 없는데 집계 메모만 있습니다. 화면에는 표시되지 않습니다.")
     return result
+
+
+def _check_setup(data: dict[str, str], result: Result) -> None:
+    """콘텐츠 발행 전 양식: 작업 내역 카드."""
+    import json
+
+    text = data.get("setupWork", "")
+    try:
+        raw = json.loads(text) if text.strip() else []
+        if not isinstance(raw, list) or any(not isinstance(item, dict) for item in raw):
+            raise ValueError
+    except ValueError:
+        result.fails.append("작업 내역(setupWork)의 형식이 깨졌습니다. 다시 생성해 주세요.")
+        return
+    cards = tables.setup_cards(text)
+    if not any(card["title"] and card["items"] for card in cards):
+        result.reviews.append("작업 내역이 비어 있습니다. 초안에서 이번 달에 진행한 작업을 카드마다 적어 주세요.")
+    for card in cards:
+        if not card["items"]:
+            continue
+        body = " ".join([str(card["title"]), str(card["why"]), *map(str, card["items"]), *(str(d[0]) for d in card["docs"])])
+        words = [word for word in internal_words(body) if word not in SETUP_ALLOWED]
+        if words:
+            result.reviews.append(f"작업 내역 ‘{card['title']}’에 내부용 표현이 있습니다: {', '.join(words)}")
+        for label, url in card["docs"]:
+            if not public_url(str(url)):
+                result.reviews.append(
+                    f"작업 내역 ‘{card['title']}’의 참고 자료 ‘{label}’에 주소가 없어 고객용에는 나오지 않습니다.")
 
 
 def _squash(text: str) -> str:

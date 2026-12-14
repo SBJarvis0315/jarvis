@@ -37,7 +37,7 @@ render('metrics', report.aiMetrics.map(([title, previous, current, caption, type
   // 표시값(소수 첫째 자리)으로 반올림했을 때 같으면 화살표도 붙이지 않습니다.
   const moved = previous == null ? 0 : isRank ? previous - current : Math.round((current - previous) * 10) / 10;
   const trend = !moved ? 'steady' : moved > 0 ? 'up' : 'down';
-  const change = previous == null ? '전월 비교 자료 없음' : isRank ? rankChange(previous, current) : percentageChange(previous, current);
+  const change = previous == null ? (report.setup ? '발행 전 기준' : '전월 비교 자료 없음') : isRank ? rankChange(previous, current) : percentageChange(previous, current);
   const arrow = trend === 'steady' ? '' : `<span class="trend-arrow ${trend}" aria-hidden="true"></span><span class="visually-hidden">${trend === 'up' ? '상승' : '하락'}</span>`;
   if (type === 'coverage') {
     return `<article class="card coverage-card"><h3>${escape(title)}</h3>
@@ -45,7 +45,7 @@ render('metrics', report.aiMetrics.map(([title, previous, current, caption, type
         <div class="coverage-ring" aria-hidden="true"></div><strong>${value}</strong>
       </div>
       ${notes}
-      <div class="coverage-comparison"><small>전월 ${before}</small><div class="delta ${trend}">${change}${arrow}</div></div>
+      <div class="coverage-comparison">${report.setup && previous == null && !report.editing ? '' : `<small>전월 ${before}</small>`}<div class="delta ${trend}">${change}${arrow}</div></div>
     </article>`;
   }
   return `<article class="card"><h3>${escape(title)}</h3><strong>${value}</strong><div class="delta ${trend}">${change}${arrow}</div>${editingBefore}${notes}</article>`;
@@ -187,8 +187,9 @@ if (analytics) {
   </div>${analytics.note ? `<p class="source-note">${escape(analytics.note)}</p>` : ''}`;
   render('ga', `<article class="panel ga-panel"><h3>홈페이지 유입 분석 <span class="tag">GA4</span></h3>${body}</article>`);
 }
-put('plan-title', report.nextMonth + '월 개선 계획');
-render('plans', report.plans.map(([title, content, measure], i) => `<article><h3 data-prose="plan-${i}-0">${escape(title)}</h3><p data-prose="plan-${i}-1">${escape(content)}</p><small><b>확인할 지표</b><br><span data-prose="plan-${i}-2">${escape(measure)}</span></small></article>`).join(''));
+put('plan-title', report.nextMonth + (report.setup ? '월 계획' : '월 개선 계획'));
+// 발행 전 양식은 확인할 지표를 적지 않아도 됩니다(비우면 그 줄이 나오지 않습니다).
+render('plans', report.plans.map(([title, content, measure], i) => `<article><h3 data-prose="plan-${i}-0">${escape(title)}</h3><p data-prose="plan-${i}-1">${escape(content)}</p>${report.setup && !measure && !report.editing ? '' : `<small><b>확인할 지표</b><br><span data-prose="plan-${i}-2">${escape(measure)}</span></small>`}</article>`).join(''));
 // 특이사항: 기획 매니저가 편집본에서 적었을 때만 고객용에 나옵니다.
 if (report.remarks || report.editing) put('remarks', report.remarks ?? ''); else $('remarks-panel').remove();
 put('publication-summary', `${report.month}월 발행 콘텐츠`);
@@ -245,3 +246,48 @@ if (!report.aiMetrics.length && !report.newQuestions.length && !report.sohaEvide
 if (!report.summary.length) { $('readout').remove(); document.querySelector('nav a[href="#top"]')?.remove(); }
 if (!publishedPosts.long.length && !publishedPosts.short.length && !publishedPosts.naver?.length) $('published').remove();
 if (!report.plans.length && !upcomingPosts.length) { $('plan').remove(); document.querySelector('nav a[href="#plan"]')?.remove(); }
+
+// ── 콘텐츠 발행 전(세팅 월) 양식: 작업 내역 · 기획/제작 현황 · 출발선 수치 ──
+const setup = report.setup;
+if (!setup) document.querySelectorAll('[data-setup]').forEach(node => node.remove());
+else {
+  document.querySelectorAll('[data-setup]').forEach(node => { node.hidden = false; });
+  const drop = id => { $(id)?.remove(); document.querySelector(`nav a[href="#${id}"]`)?.remove(); };
+  const started = /^(\d{4})-(\d{2})-(\d{2})$/.exec(setup.startDate ?? '');
+  if (started && Number(started[1]) === report.year && Number(started[2]) === report.month)
+    put('report-period', `${report.year}년 ${report.month}월 ${Number(started[3])}일(착수)–${lastDay}일`);
+  const stateClass = text => /완료/.test(text) ? '' : /진행/.test(text) ? 'doing' : 'todo';
+  const linkable = url => /^https?:\/\/[^\s"'<>]+$/.test(url ?? '');
+  // 초안에서는 모든 카드를 줄 단위로 고칩니다. 고객용에는 제목과 내용이 있는 카드만 나옵니다.
+  const cards = setup.work.map((card, index) => [card, index]).filter(([card]) => report.editing || (card.title && card.items.length));
+  render('work-list', cards.map(([card, i]) => report.editing
+    ? `<article class="panel work"><div class="work-head"><h3 data-prose="sw-${i}-title">${escape(card.title)}</h3><span class="state ${stateClass(card.state)}" data-prose="sw-${i}-state">${escape(card.state)}</span></div>
+        <p class="why" data-prose="sw-${i}-why">${escape(card.why)}</p>
+        <div class="work-items" data-prose="sw-${i}-items">${escape(card.items.join('\n'))}</div>
+        <div class="docs">참고 자료<div data-prose="sw-${i}-docs">${escape(card.docs.map(([label, url]) => url ? `${label} | ${url}` : label).join('\n'))}</div></div></article>`
+    : `<article class="panel work"><div class="work-head"><h3>${escape(card.title)}</h3>${card.state ? `<span class="state ${stateClass(card.state)}">${escape(card.state)}</span>` : ''}</div>
+        ${card.why ? `<p class="why">${escape(card.why)}</p>` : ''}
+        <ul>${card.items.map(item => `<li>${escape(item)}</li>`).join('')}</ul>
+        ${card.docs.some(([, url]) => linkable(url)) ? `<div class="docs">참고 자료 · ${card.docs.filter(([, url]) => linkable(url)).map(([label, url]) => `<a href="${escape(url)}" target="_blank" rel="noopener noreferrer">${escape(label || url)}</a>`).join(' · ')}</div>` : ''}</article>`
+  ).join(''));
+  if (!cards.length) drop('work');
+  if (setup.planning.length) {
+    put('planning-count', `기획 ${setup.planning.length}건`);
+    render('planning', `<div class="table-wrap"><table class="planner"><thead><tr>${['유형', '제목', '진행 상황', '발행 예정'].map(item => `<th scope="col">${item}</th>`).join('')}</tr></thead><tbody>${setup.planning.map(([kind, title, status, due]) => `<tr><th scope="row"><span class="tag">${escape(kind)}</span></th><td>${escape(title)}</td><td>${escape(status)}</td><td>${escape(due)}</td></tr>`).join('')}</tbody></table></div>`);
+  } else drop('contents');
+  if ($('ai')) {
+    document.querySelector('#ai .eyebrow').textContent = 'BASELINE';
+    document.querySelector('#ai h2').textContent = 'AEO/GEO 출발선';
+    $('metrics').classList.add('setup-metrics');
+    $('new-questions').hidden = true;
+    const shown = setup.cited.slice(0, 10);
+    if (shown.length) render('cited', `<h3>현재 인용·언급되고 있는 질문 <span class="tag">${setup.cited.length}개</span></h3>
+      <p class="note">콘텐츠 발행 전에도 이미 브랜드가 노출되고 있는 질문입니다.</p>
+      <ul>${shown.map(question => `<li>${escape(question)}</li>`).join('')}${setup.cited.length > shown.length ? `<li>그 외 ${setup.cited.length - shown.length}개</li>` : ''}</ul>`);
+    else $('cited').remove();
+  }
+  // 익월 글 목록은 위의 기획·제작 현황 표에 이미 있습니다.
+  const upcomingPanel = document.querySelector('.upcoming-panel');
+  if (upcomingPanel) upcomingPanel.hidden = true;
+  if ($('plan') && !report.plans.length && !report.remarks && !report.editing) drop('plan');
+}

@@ -135,14 +135,14 @@ def find_project(notion: Client, name: str) -> tuple[str, str]:
 
 def find_planners(notion: Client, page: str) -> dict[str, str]:
     """프로젝트 본문에서 콘텐츠 플래너와 피드백 플래너의 데이터 원본 ID 를 찾습니다."""
-    found: dict[str, list[str]] = {"content": [], "feedback": []}
+    found: dict[str, list[str]] = {"content": [], "feedback": [], "timeline": []}
 
     def walk(block: str, depth: int) -> None:
         for child in notion.children(block):
             kind = child["type"]
             if kind == "child_database":
                 title = child[kind].get("title", "")
-                for key, word in (("content", "콘텐츠 플래너"), ("feedback", "피드백 플래너")):
+                for key, word in (("content", "콘텐츠 플래너"), ("feedback", "피드백 플래너"), ("timeline", "타임라인")):
                     if squash(word) in squash(title):
                         found[key].append(child["id"])
             elif kind in CONTAINERS and child.get("has_children") and depth < 3:
@@ -157,6 +157,46 @@ def find_planners(notion: Client, page: str) -> dict[str, str]:
         if len(sources) != 1:
             raise NotionError(f"{label}의 데이터 원본이 {len(sources)}개입니다.")
         out[key] = sources[0]["id"]
+    out["timelines"] = found["timeline"]  # 없어도 되고 여러 개여도 됩니다(발행 전 양식의 참고 자료).
+    return out
+
+
+def project_facts(notion: Client, page: str) -> dict[str, str]:
+    """프로젝트 표의 시작일(킥오프 시작)과 고객사 유형. 템플릿의 자리표시 날짜(1000-01-01)는 없는 것으로 봅니다."""
+    props = notion.call("GET", f"/pages/{page}").get("properties", {})
+    start = plain(props.get("시작일"))[:10]
+    return {"start": start if start >= "2000" else "", "tier": plain(props.get("고객사 유형"))}
+
+
+def published_ever(notion: Client, content: str, period: str) -> int:
+    """집계 월 말까지 발행완료·게재완료가 된 글 수(누적). 0이면 '콘텐츠 발행 전' 단계입니다."""
+    count = 0
+    for row in notion.rows(content):
+        props = row["properties"]
+        month = work_month(plain(props.get("작업년월")))
+        if plain(props.get("진행 상황")) in DONE and (not month or month <= period):
+            count += 1
+    return count
+
+
+def timeline(notion: Client, databases: list[str]) -> list[dict[str, str]]:
+    """고객사 타임라인의 단계 이름·상태·날짜. 문안을 쓸 때 참고만 하는 내부 자료이고 리포트에 그대로 싣지 않습니다."""
+    out = []
+    for database in databases:
+        for source in notion.call("GET", f"/databases/{database}").get("data_sources", []):
+            for row in notion.rows(source["id"]):
+                props = row["properties"]
+                name, status = plain(props.get("이름")), plain(props.get("상태"))
+                if not name or "필독" in name or status not in ("진행 중", "완료"):
+                    continue
+                notes = []
+                for block in notion.children(row["id"]):
+                    kind = block["type"]
+                    if kind in ("paragraph", "bulleted_list_item", "numbered_list_item", "to_do"):
+                        text = "".join(part.get("plain_text", "") for part in block[kind].get("rich_text", [])).strip()
+                        if text:
+                            notes.append(text[:300])
+                out.append({"name": name, "status": status, "date": plain(props.get("날짜"))[:10], "notes": notes[:12]})
     return out
 
 
@@ -297,10 +337,16 @@ def _fetch_image(url: str) -> tuple[str, str] | None:
     return kind.replace("jpeg", "jpg"), f"data:image/{kind};base64," + base64.b64encode(raw).decode("ascii")
 
 
-def collect(notion: Client, name: str, period: str) -> dict[str, Any]:
-    """발행 글(당월)과 예정 글(익월). 권한 거절·한도 초과는 예외로 올라가 '계획 없음'이 되지 않습니다."""
+def collect(notion: Client, name: str, period: str, form: str = "auto") -> dict[str, Any]:
+    """발행 글(당월)과 예정 글(익월). 권한 거절·한도 초과는 예외로 올라가 '계획 없음'이 되지 않습니다.
+
+    form: auto(누적 발행 0건이면 '콘텐츠 발행 전' 양식) · setup · regular(요청 메모로 정한 경우)
+    """
     official, page = find_project(notion, name)
     planners = find_planners(notion, page)
+    facts = project_facts(notion, page)
+    ever = published_ever(notion, planners["content"], period)
+    setup = form == "setup" or (form == "auto" and ever == 0)
     following = tables.shift(period, 1)
     warnings: list[str] = []
     assets: dict[str, str] = {}
@@ -317,6 +363,8 @@ def collect(notion: Client, name: str, period: str) -> dict[str, Any]:
             continue  # 엔티티 등은 발행 목록에 넣지 않습니다.
         status, url = plain(props.get("진행 상황")), plain(props.get("URL"))
         if status not in DONE:
+            if setup:
+                continue  # 발행 전 양식에서는 기획·제작 현황 표에 그대로 나옵니다.
             warnings.append(f"콘텐츠 플래너: ‘{title}’은 진행 상황이 ‘{status or '없음'}’이라 발행 목록에서 뺐습니다.")
             continue
         if not url:
@@ -370,9 +418,33 @@ def collect(notion: Client, name: str, period: str) -> dict[str, Any]:
         "published": tables.serialize(published, trim_tail=True),
         "upcoming": tables.serialize(upcoming),
         "upcomingPlan": tables.serialize(plan),
+        "mode": tables.SETUP if setup else "",
+        "startDate": facts["start"],
     }
-    return {
+    out: dict[str, Any] = {
         "client": official, "data": data, "assets": assets, "warnings": warnings,
-        "counts": {"published": len(published), "upcoming": len(upcoming)},
-        "planners": planners,
+        "counts": {"published": len(published), "upcoming": len(upcoming), "published_ever": ever},
+        "planners": planners, "tier": facts["tier"],
     }
+    if setup:
+        topics = []
+        for row in notion.rows(planners["content"]):
+            props = row["properties"]
+            title, status = plain(props.get("제목")), plain(props.get("진행 상황"))
+            if not title or "템플릿" in title or any(word in status for word in DROPPED):
+                continue
+            due = plain(props.get("발행 예정일"))[:10]
+            shown = f"{int(due[5:7])}월 {int(due[8:10])}일" if re.fullmatch(r"\d{4}-\d{2}-\d{2}", due) else ""
+            topics.append((due or "9999", [plain(props.get("유형")) or "기타", title, status, shown]))
+        data["planning"] = tables.serialize([cells for _, cells in sorted(topics, key=lambda item: item[0])])
+        out["timeline"] = timeline(notion, planners["timelines"])
+        out["counts"]["planning"] = len(topics)
+        reason = "요청에 따라" if form == "setup" else "발행완료·게재완료가 누적 0건이라"
+        warnings.append(f"양식: {reason} ‘콘텐츠 발행 전’ 양식으로 만들었습니다. 작업 내역은 초안에서 직접 채워 주세요. "
+                        "정규 양식이 맞으면 요청 메모에 ‘정규 양식’이라고 적고 다시 생성하세요.")
+        if facts["start"] and facts["start"][:7] > period:
+            warnings.append(f"양식: 프로젝트 시작일({facts['start']})이 집계 월({period})보다 뒤입니다. "
+                            "이 달 리포트가 필요한지 확인하세요.")
+    elif form == "regular" and ever == 0:
+        warnings.append("양식: 요청에 따라 정규 양식으로 만들었습니다(발행완료·게재완료는 누적 0건입니다).")
+    return out

@@ -101,17 +101,35 @@ details{margin-top:14px;padding:13px 19px}summary{cursor:pointer;font-weight:750
 }
 
 [hidden]{display:none!important}.ga-chart:only-child{grid-column:1/-1}@media print{.evidence-track figure[hidden]{display:block!important}}
+
+/* 콘텐츠 발행 전(세팅 월) 양식 */
+.setup-badge{display:inline-block;border:1px solid #55575e;border-radius:999px;color:#dddde2;font-size:13px;font-weight:700;padding:2px 11px;margin-bottom:10px}
+.notice{margin-top:16px;padding:22px 26px}.notice h2{font-size:18px;margin:0 0 8px}.notice p{margin:6px 0;word-break:keep-all}.notice p.sub{color:var(--muted);font-size:15px}
+.work-list{display:grid;gap:14px}.work{padding:22px}.work-head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}.work h3{margin:0;font-size:19px;letter-spacing:-.03em}
+.work .why{color:var(--muted);font-size:14px;margin:6px 0 12px;word-break:keep-all}.work ul{margin:0;padding-left:20px}.work li{padding:3px 0;word-break:keep-all}
+.work .docs{margin-top:12px;border-top:1px solid var(--line);padding-top:10px;font-size:14px}.work .docs a{color:var(--teal);text-underline-offset:3px}
+.state{font-size:13px;font-weight:750;border-radius:6px;padding:3px 9px;background:#eef2f7;color:#365c8b;white-space:nowrap}.state.doing{background:#f6efe2;color:#7a5a1c}.state.todo{background:#f0f0f1;color:var(--muted)}
+.planner td:not(:first-child),.planner th:not(:first-child){text-align:left;white-space:normal}.planner td:last-child{font-weight:500;white-space:nowrap}.planner th[scope=row]{font-weight:500;white-space:nowrap}
+#baseline-note{margin:0 0 14px}.setup-metrics{grid-template-columns:repeat(auto-fit,minmax(190px,1fr));grid-template-rows:auto}.setup-metrics .coverage-card{grid-row:auto}
+.cited{margin-top:14px}.cited h3 .tag{margin-left:6px;vertical-align:middle}.cited ul{margin:8px 0 0;padding-left:20px}.cited li{padding:2px 0}
+@media print{.work,.notice{break-inside:avoid}.state{print-color-adjust:exact}}
 </style><!-- REPORT_SCRIPT -->
 </head>
 <body>
-<header><div class="nav"><a class="brand" href="#top"><span class="mark" aria-hidden="true">L</span> LEADGEN LAB</a><nav aria-label="리포트 목차"><a href="#top">요약</a><a href="#ai">AEO/GEO</a><a href="#traffic">GOOGLE</a><a href="#plan">익월 계획</a></nav></div></header>
+<header><div class="nav"><a class="brand" href="#top"><span class="mark" aria-hidden="true">L</span> LEADGEN LAB</a><nav aria-label="리포트 목차"><a href="#top">요약</a><a href="#work" data-setup hidden>작업 내역</a><a href="#contents" data-setup hidden>콘텐츠 기획</a><a href="#ai">AEO/GEO</a><a href="#traffic">GOOGLE</a><a href="#plan">익월 계획</a></nav></div></header>
 <main id="top">
 <section class="hero" aria-labelledby="report-title">
-<div><p id="report-client"></p><h1 id="report-title"></h1></div><p id="report-period"></p>
+<div><span class="setup-badge" data-setup hidden>콘텐츠 발행 전 · 세팅 월</span><p id="report-client"></p><h1 id="report-title"></h1></div><p id="report-period"></p>
 </section>
+<section class="panel notice" data-setup hidden><h2>이번 달 리포트 안내</h2>
+<p>본 리포트는 콘텐츠 발행 환경을 구축하는 세팅 월의 <b>작업 내역 보고서</b>입니다. ‘아직 콘텐츠는 발행되지 않았으나, 발행을 위해 어떤 기반을 마련했는가’를 중심으로 정리했습니다.</p>
+<p class="sub">AEO/GEO는 ‘콘텐츠를 발행할 환경’을 구축하는 일 자체가 큰 과업입니다. 발행 채널, 도메인 구조, 테크니컬 SEO/GEO 세팅, 개발 협조 등 선행 작업이 필요합니다. 키워드 성과·점유율 추이 등 정규 성과 리포트는 콘텐츠가 실제 발행되는 달부터 제공됩니다.</p></section>
 <section class="readout" id="readout" aria-label="이번 달 요약"></section>
+<section id="work" data-setup hidden><div class="section-head"><div><div class="eyebrow">SETUP</div><h2>이번 달 작업 내역</h2></div></div><div class="work-list" id="work-list"></div></section>
+<section id="contents" data-setup hidden><div class="section-head"><div><div class="eyebrow">CONTENT</div><h2>콘텐츠 기획·제작 현황</h2></div><p id="planning-count"></p></div><article class="panel" id="planning"></article></section>
 <section id="ai">
 <div class="section-head"><div><div class="eyebrow">AI SEARCH</div><h2>AI 답변 노출 성과</h2></div></div>
+<p class="source-note" id="baseline-note" data-setup hidden>아래 수치는 콘텐츠 발행 전의 현황입니다. 콘텐츠가 발행되는 달부터 이 수치를 기준점으로 삼아 변화를 비교해 보고드립니다.</p>
 <div class="metrics" id="metrics"></div>
 <section class="panel metric-guide"><h3>지표 설명</h3><div id="definitions"></div></section>
 <div class="evidence-pair" id="ai-evidence"></div>
@@ -120,6 +138,7 @@ details{margin-top:14px;padding:13px 19px}summary{cursor:pointer;font-weight:750
 <article class="panel"><div class="panel-head"><h3>전월과 이번 달 비교</h3><div class="switch" aria-label="비교 기준"><button type="button" data-mode="channels" aria-pressed="true">채널별</button><button type="button" data-mode="categories" aria-pressed="false">질문 유형별</button></div></div><p class="note" id="comparison-note"></p><div class="legend" id="legend"></div><div id="comparison" aria-live="polite"></div></article>
 </div>
 <article class="panel competitor-panel"><div id="competitors"></div></article>
+<article class="panel cited" id="cited" data-setup hidden></article>
 
 </section>
 <section id="traffic">
