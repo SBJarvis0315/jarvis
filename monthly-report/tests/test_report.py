@@ -296,3 +296,35 @@ def test_t10_human_edits_survive_recollection(tmp_path, monkeypatch):
     assert again["data"]["achievement"] == "사람이 고친 문장"   # 승인된 문구 보존
     assert again["data"]["improvement"] == "새 초안 2"          # 손대지 않은 문구는 새 초안
     assert "search" in again["data"]                            # 다시 조회한 소스 반영
+
+
+def test_requested_rewrite_replaces_even_an_edited_field(tmp_path, monkeypatch):
+    monkeypatch.setattr(workspace, "WORK", tmp_path)
+    monkeypatch.setattr(workspace, "profile", lambda client: {})
+    name, period = "쉬즈메디병원", "2026-11"
+    first = workspace.convert("prose", {"achievement": "초안 1", "improvement": "초안 2"}, name, period)
+    workspace.save_source(name, period, "prose", first)
+    work, _ = workspace.assemble(name, period)
+    work["data"]["achievement"], work["data"]["improvement"] = "사람 1", "사람 2"
+    workspace.adopt(work)
+    again = workspace.convert("prose", {"achievement": "새 1", "improvement": "더 짧게 쓴 2", "force": ["improvement"]},
+                              name, period)
+    workspace.save_source(name, period, "prose", again)
+    merged, _ = workspace.assemble(name, period)
+    assert merged["data"]["achievement"] == "사람 1" and merged["data"]["improvement"] == "더 짧게 쓴 2"
+
+
+# ── Notion 요청 표 ──────────────────────────────────────────────────────────
+def test_request_period_spellings():
+    from datetime import datetime
+
+    from monthlyreport.requests_queue import parse_period
+
+    today = datetime(2026, 12, 14)
+    for text in ("2026-11", "2026.11", "26.11", "2026년 11월", "11월", ""):
+        assert parse_period(text, today) == "2026-11", text
+    assert parse_period("", datetime(2027, 1, 3)) == "2026-12"       # 1월에 비워 두면 작년 12월
+    assert parse_period("12월", datetime(2027, 1, 3)) == "2026-12"
+    for bad in ("다음 달", "2027-03"):
+        with pytest.raises(ValueError):
+            parse_period(bad, today)

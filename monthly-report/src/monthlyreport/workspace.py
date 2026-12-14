@@ -84,6 +84,9 @@ def convert(kind: str, raw: dict[str, Any], client: str, period: str, base: Path
         for name in tables.PROSE_FIELDS:
             data[name] = tables.clean_cell(raw.get(name, ""))
         data["plans"] = tables.serialize([list(row)[:3] for row in raw.get("plans", [])])
+        # 담당자가 고친 문구라도 이번 요청이 고쳐 달라고 한 칸은 새 문안으로 바꿉니다.
+        forced = [name for name in raw.get("force", []) if name in (*tables.PROSE_FIELDS, "plans")]
+        return {"data": data, "assets": {}, "warnings": [], "force": forced}
     elif kind == "soha":
         domain = settings.get("domain") or raw.get("expected_domain") or ""
         if not domain:
@@ -127,6 +130,7 @@ def assemble(client: str, period: str) -> tuple[dict[str, Any], Path]:
     if settings.get("industry"):
         data["industry"] = settings["industry"]
     found = []
+    forced: list[str] = []
     for name in SOURCES:
         path = home / "sources" / f"{name}.json"
         if not path.exists():
@@ -141,6 +145,7 @@ def assemble(client: str, period: str) -> tuple[dict[str, Any], Path]:
         data.update({key: value for key, value in source["data"].items() if key not in ("client", "period")})
         assets.update(source["assets"])
         warnings += source["warnings"]
+        forced += source.get("force", [])
     if not found:
         raise ValueError(f"{home} 에 수집한 소스가 없습니다.")
     for name in ("soha", "google"):
@@ -153,7 +158,7 @@ def assemble(client: str, period: str) -> tuple[dict[str, Any], Path]:
         old = json.loads(previous.read_text(encoding="utf-8"))
         for name in draft:
             before, original = old.get("data", {}).get(name, ""), old.get("draft", {}).get(name, "")
-            if before != original:
+            if before != original and name not in forced:
                 data[name] = before
     work = {"version": 1, "data": data, "assets": assets, "warnings": list(dict.fromkeys(warnings)), "draft": draft}
     return work, home

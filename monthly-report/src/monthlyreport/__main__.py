@@ -11,6 +11,12 @@
     export  <작업.json|편집본.html> [폴더]  고객용 HTML 을 바로 저장
     studio  <작업.json|편집본.html> [폴더]  편집본 HTML 만 다시 만듦
     adopt   <편집본.html>                 담당자가 고친 편집본을 작업 폴더에 되돌려 놓음(다시 수집해도 문구 유지)
+
+  Notion '월간 리포트' 표의 요청 처리(루틴용)
+    queue                                 상태가 '요청'·'다시 생성'인 행 목록
+    start   <행 ID>                       '생성 중'으로 잡고, 올려 둔 고친 편집본을 되돌려 놓음
+    deliver <행 ID> <고객사> <YYYY-MM>    편집본을 만들어 행에 첨부하고 '검수 대기'로 바꿈
+    fail    <행 ID> <사유>                '오류'로 바꾸고 사유를 적음
 """
 
 from __future__ import annotations
@@ -50,9 +56,34 @@ def main(argv: list[str] | None = None) -> int:
         sub.add_argument("file", type=Path)
         if name in ("export", "studio"):
             sub.add_argument("out", type=Path, nargs="?", default=Path("."))
+    commands.add_parser("queue")
+    sub = commands.add_parser("start")
+    sub.add_argument("row")
+    sub = commands.add_parser("deliver")
+    sub.add_argument("row")
+    sub.add_argument("client")
+    sub.add_argument("period")
+    sub = commands.add_parser("fail")
+    sub.add_argument("row")
+    sub.add_argument("message")
     args = parser.parse_args(argv)
 
     try:
+        if args.command in ("queue", "start", "deliver", "fail"):
+            from . import notion_source, requests_queue
+
+            notion = notion_source.client()
+            if args.command == "queue":
+                out: object = requests_queue.pending(notion)
+            elif args.command == "start":
+                out = requests_queue.start(notion, args.row)
+            elif args.command == "deliver":
+                out = requests_queue.deliver(notion, args.row, args.client, args.period)
+            else:
+                requests_queue.fail(notion, args.row, args.message)
+                out = {"row": args.row, "status": "오류"}
+            print(json.dumps(out, ensure_ascii=False, indent=1))
+            return 0
         if args.command == "clients":
             from . import notion_source
 
@@ -107,7 +138,7 @@ def main(argv: list[str] | None = None) -> int:
             target = args.out / f"{name}.html"
             target.write_text(render.client_html(work), encoding="utf-8")
         return _report(result, {"file": str(target)})
-    except (OSError, ValueError, KeyError) as exc:
+    except (OSError, ValueError, KeyError, RuntimeError) as exc:
         print(f"FAIL\n{exc}", file=sys.stderr)
         return 1
 
