@@ -813,3 +813,41 @@ def test_setup_cards_edited_by_a_person_survive_regeneration(tmp_path, monkeypat
     workspace.save_source(name, period, "notion", {"data": {"mode": "", "published": "롱폼\t첫 글\thttps://example.kr/a/"}})
     regular, _ = workspace.assemble(name, period)
     assert "setupWork" not in regular["data"] and "planning" not in regular["data"]
+
+
+def test_soha_now_only_presses_on_first_or_last_day(monkeypatch):
+    import datetime as dt
+
+    from monthlyreport import soha_now
+
+    assert soha_now.run_day(dt.date(2026, 12, 1)) == "1일"
+    assert soha_now.run_day(dt.date(2026, 12, 31)) == "말일"
+    assert soha_now.run_day(dt.date(2027, 2, 28)) == "말일"
+    assert soha_now.run_day(dt.date(2028, 2, 28)) == ""  # 윤년
+    assert soha_now.run_day(dt.date(2026, 12, 14)) == ""
+
+    def boom(*args, **kwargs):
+        raise AssertionError("실행일이 아니면 브라우저를 띄우면 안 됩니다")
+
+    monkeypatch.setattr(soha_now.subprocess, "run", boom)
+    monkeypatch.setenv("SOHA_TEAM_ID", "id")
+    monkeypatch.setenv("SOHA_TEAM_PW", "pw")
+    assert "stopped" in soha_now.run(["가"], day=dt.date(2026, 12, 14))
+    monkeypatch.delenv("SOHA_TEAM_PW")
+    assert "SOHA_TEAM_PW" in soha_now.run(["가"], day=dt.date(2026, 12, 31))["stopped"]
+
+
+def test_soha_now_hides_account_and_lists_retries(monkeypatch):
+    import datetime as dt
+    import json
+    import types
+
+    from monthlyreport import soha_now
+
+    monkeypatch.setenv("SOHA_TEAM_ID", "team@example.com")
+    monkeypatch.setenv("SOHA_TEAM_PW", "s3cret!")
+    payload = {"results": [{"client": "가", "result": "분석 시작 확인"}, {"client": "나", "result": "확인 필요"}], "others": []}
+    fake = types.SimpleNamespace(stdout="RESULT " + json.dumps(payload, ensure_ascii=False), stderr="team@example.com s3cret!")
+    monkeypatch.setattr(soha_now.subprocess, "run", lambda *a, **k: fake)
+    out = soha_now.run(["가", "나"], day=dt.date(2026, 12, 1))
+    assert out["retry"] == ["나"] and "s3cret" not in json.dumps(out)

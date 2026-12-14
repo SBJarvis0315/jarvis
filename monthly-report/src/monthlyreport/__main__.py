@@ -17,6 +17,9 @@
     start   <행 ID>                       '생성 중'으로 잡고, 올려 둔 고친 편집본을 되돌려 놓음
     deliver <행 ID> <고객사> <YYYY-MM>    편집본을 만들어 행에 첨부하고 '검수 대기'로 바꿈
     fail    <행 ID> <사유>                '오류'로 바꾸고 사유를 적음
+
+  소하 '지금 분석 실행'(1일·말일 루틴용)
+    soha-now [--dry]                      팀 계정으로 진행 중 고객사마다 누름. --dry 는 확인 창에서 취소(시험)
 """
 
 from __future__ import annotations
@@ -69,6 +72,8 @@ def main(argv: list[str] | None = None) -> int:
         sub.add_argument("file", type=Path)
         if name in ("export", "studio"):
             sub.add_argument("out", type=Path, nargs="?", default=Path("."))
+    sub = commands.add_parser("soha-now")
+    sub.add_argument("--dry", action="store_true")
     sub = commands.add_parser("queue")
     sub.add_argument("--limit", type=int, default=2, help="한 번에 처리할 최대 행 수(기본 2)")
     sub = commands.add_parser("enqueue")
@@ -107,6 +112,12 @@ def main(argv: list[str] | None = None) -> int:
                 requests_queue.fail(notion, args.row, args.message)
                 out = {"row": args.row, "status": "오류"}
             print(json.dumps(out, ensure_ascii=False, indent=1))
+            return 0
+        if args.command == "soha-now":
+            from . import notion_source, soha_now
+
+            names = soha_now.targets(notion_source.client())
+            print(json.dumps(soha_now.run(names, args.dry), ensure_ascii=False, indent=1))
             return 0
         if args.command == "clients":
             from . import notion_source
