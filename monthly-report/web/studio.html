@@ -68,12 +68,12 @@ function bindings(editing) {
   result.report.plans = planRows().map(row => row.map(cell => cell.trim())).filter(row => row.some(Boolean));
   if (editing) result.report.plans.push(['', '', '']);
   result.report.remarks = (data.remarks ?? '').trim();
-  // 발행 예정은 사람이 고칠 수 있어 지금 값으로 다시 만듭니다. 편집 화면에는 비어 있는 유형도 보여 줍니다.
+  // 발행 예정은 사람이 고칠 수 있어 지금 값으로 다시 만듭니다. 고객사가 하지 않는 유형(건수·글·문구가 모두 없음)은 편집 화면에도 넣지 않습니다.
   result.upcomingPosts = KINDS.map(kind => {
     const titles = upcomingTitles(kind);
     const [, count, note] = planOf(kind);
     return [kind, /^\d+$/.test(count.trim()) ? Number(count) : titles.length, titles, note.trim()];
-  }).filter(([, count, titles, note]) => editing || count || titles.length || note);
+  }).filter(([, count, titles, note]) => count || titles.length || note);
   if (editing) result.report.editing = true;
   // AI 웹 답변은 사람이 넣고 뺄 수 있어 지금 목록으로 다시 만듭니다. 쓰지 않는 이미지는 고객용에 넣지 않습니다.
   const web = webRows();
@@ -290,7 +290,7 @@ function refreshSide() {
     ...captureSection(),
     el('h2', { textContent: '사용 방법' }),
     el('p', { textContent: '오른쪽 리포트에서 점선으로 둘러싼 문구와 수치를 눌러 바로 고칩니다. 수치(노란 점선)는 원본 화면과 다를 때만 고치세요. 증감과 그래프는 자동으로 다시 계산되고, 고친 기록은 내부용으로만 남습니다.' }),
-    el('p', { textContent: '‘발행 예정 콘텐츠’는 유형별 건수, 글 목록(한 줄에 하나), 안내 문구를 모두 고칠 수 있습니다. 건수와 문구를 다 비운 유형은 고객용 리포트에 나오지 않습니다.' }),
+    el('p', { textContent: '‘발행 예정 콘텐츠’는 유형별 건수, 글 목록(한 줄에 하나), 안내 문구를 모두 고칠 수 있습니다. 고객사 기본정보에 건수가 없는 유형(그 고객사가 하지 않는 유형)은 나오지 않습니다.' }),
     el('p', { textContent: '맨 아래 ‘특이사항’은 고객사에 따로 전할 말이 있을 때만 적습니다. 비워 두면 고객용 리포트에 나오지 않습니다.' }),
     el('p', { textContent: '다 고쳤으면 ‘고객용 HTML 저장’을 누릅니다. 나중에 이어서 하려면 ‘편집본 저장’으로 이 파일을 다시 저장하세요. PDF는 리포트 오른쪽 위 ‘PDF로 저장’을 누릅니다.' }),
   );

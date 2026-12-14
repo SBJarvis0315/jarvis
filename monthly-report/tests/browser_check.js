@@ -111,7 +111,7 @@ const assert = require('assert');
   // 발행 예정 — 건수·글 목록·안내 문구를 본문에서 고친다
   const up = name => live().locator(`[data-prose="${name}"]`);
   assert.strictEqual(await up('up-count-네이버').innerText(), '4');
-  assert.strictEqual(await up('up-count-뉴스레터').innerText(), '');                          // 안 쓰는 유형도 편집본에는 빈칸으로 보인다
+  assert.strictEqual(await live().locator('[data-prose*="뉴스레터"], [data-prose*="UGC"]').count(), 0);   // 고객사가 하지 않는 유형은 편집본에도 없다
   await up('up-count-네이버').click();
   await studio.keyboard.press('Control+A');
   await studio.keyboard.type('6');

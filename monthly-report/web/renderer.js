@@ -210,7 +210,7 @@ document.querySelectorAll('[data-capture]').forEach(button => button.addEventLis
 // 익월 발행 예정: 유형마다 건수, 글 제목, 안내 문구. 기획 전인 유형은 건수와 안내 문구만 나옵니다.
 // 편집본에서는 건수·글 목록(한 줄에 하나)·안내 문구를 모두 바로 고칠 수 있습니다.
 const listed = ['롱폼', '숏폼', '네이버'];
-const upcomingShown = report.editing ? upcomingPosts : upcomingPosts.filter(([, count, titles, note]) => count || titles.length || note);
+const upcomingShown = upcomingPosts.filter(([, count, titles, note]) => count || titles.length || note);
 render('upcoming-lists', upcomingShown.length ? `<div class="grid publication-grid">${upcomingShown.map(([label, count, titles, note]) => report.editing
   ? `<div class="upcoming-kind"><h3>${escape(label)} <span data-prose="up-count-${escape(label)}">${count || ''}</span>건</h3>
       ${listed.includes(label) ? `<div class="upcoming-titles" data-prose="up-titles-${escape(label)}">${escape(titles.join('\n'))}</div>` : ''}
