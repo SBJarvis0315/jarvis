@@ -69,6 +69,11 @@ render('metrics', report.aiMetrics.map(([title, previous, current, caption, type
   }
   return `<article class="card"><h3>${escape(title)}</h3><strong>${value}</strong><div class="delta ${trend}">${change}${arrow}</div>${editingBefore}${notes}</article>`;
 }).join(''));
+{ // 지표 카드가 네 장을 넘으면(그룹별 지표) 커버리지 카드를 그만큼 길게 잡아 빈칸 없이 채웁니다.
+  const coverageCard = document.querySelector('#metrics .coverage-card');
+  const others = report.aiMetrics.length - 1;
+  if (coverageCard && others > 4) coverageCard.style.setProperty('--span', Math.ceil(others / 2));
+}
 const newQuestionCount = report.newQuestions.reduce((total, [, questions]) => total + questions.length, 0);
 render('new-questions', `<h3>이번 달 새로 노출된 질문 <strong>${newQuestionCount}개</strong></h3>
   <p class="note">${escape(terms.newQuestionsNote)}</p>
@@ -116,12 +121,17 @@ function showCapture(title, source, description) {
   answerDialog.showModal();
 }
 const competitorScale = Math.max(10, ...report.competitors.map(([, , current]) => Math.ceil(parseFloat(current) / 5) * 5));
-const competitorBars = report.competitors.map(([name, previous, current], index) => `<div class="competitor ${index === 0 ? 'own' : ''}">
+const competitorBars = rows => rows.map(([name, previous, current], index) => `<div class="competitor ${index === 0 ? 'own' : ''}">
   <div class="chart-label"><span>${escape(name)}</span><span>${num('competitors', name, 1, parseFloat(previous), previous)} → ${num('competitors', name, 2, parseFloat(current), current)}</span></div>
   <div class="tracks" aria-hidden="true"><div class="track"><i style="width:${parseFloat(previous) / competitorScale * 100}%"></i></div><div class="track"><i style="width:${parseFloat(current) / competitorScale * 100}%"></i></div></div>
 </div>`).join('');
-render('competitors', `<h3>${escape(terms.competitorsTitle)}</h3><div class="legend">${$('legend').innerHTML}</div><div class="chart-visible">${competitorBars}</div>`);
-render('definitions', `<dl>${terms.definitions.filter(([name]) => report.aiMetrics.some(([title]) => title === name)).map(([name, text]) => `<dt>${escape(name)}</dt><dd>${escape(text)}</dd>`).join('')}</dl>`);
+// 경쟁 비교를 그룹으로 나눠 보는 고객사는 그룹마다 그래프를 하나씩 그립니다(첫 줄은 늘 우리 브랜드).
+const competitorGroups = (report.competitorGroups ?? []).map(([name, members]) => [name, report.competitors.filter(([label]) => members.includes(label))]).filter(([, rows]) => rows.length);
+const competitorCharts = competitorGroups.length
+  ? `<div class="competitor-groups">${competitorGroups.map(([name, rows]) => `<section><h4>${escape(name)} <small>${rows.length}곳</small></h4><div class="chart-visible">${competitorBars(rows)}</div></section>`).join('')}</div>`
+  : `<div class="chart-visible">${competitorBars(report.competitors)}</div>`;
+render('competitors', `<h3>${escape(terms.competitorsTitle)}</h3>${competitorGroups.length && report.competitorNote ? `<p class="note">${escape(report.competitorNote)}</p>` : ''}<div class="legend">${$('legend').innerHTML}</div>${competitorCharts}`);
+render('definitions', `<dl>${terms.definitions.filter(([name]) => report.aiMetrics.some(([title]) => title === name || title.startsWith(name + ' · '))).map(([name, text]) => `<dt>${escape(name)}</dt><dd>${escape(text)}</dd>`).join('')}</dl>`);
 put('comparison-note', terms.comparisonNote);
 const webEvidence = (report.webEvidence ?? []).filter(item =>
   item.image && item.question && item.platform && item.observedOn && (item.mentioned || item.citedUrl)

@@ -253,6 +253,23 @@ const assert = require('assert');
   const [setupDraft] = await Promise.all([setupStudio.waitForEvent('download'), setupStudio.locator('button', { hasText: '초안 저장' }).click()]);
   await setupDraft.saveAs(path.join(dir, 'setup-corrected-studio.html'));
 
+  // 경쟁 비교 그룹 — 그룹별 카드와 그래프(설정이 없는 고객사의 리포트에는 흔적이 없다)
+  const grouped = await open('grouped.html');
+  const cardTitles = await grouped.locator('#metrics .card h3').allTextContents();
+  assert.ok(cardTitles.includes('브랜드 점유율 · 모니터링 그룹') && cardTitles.includes('브랜드 순위 · AEO 노출 그룹'));
+  assert.strictEqual(cardTitles.length, 7);
+  assert.strictEqual(await grouped.locator('#metrics .coverage-card').evaluate(node => getComputedStyle(node).gridRowStart), 'span 3');
+  assert.match(await grouped.locator('#metrics .card', { hasText: '브랜드 순위 · 모니터링 그룹' }).locator('strong').innerText(), /^\d+위$/);
+  assert.deepStrictEqual(await grouped.locator('.competitor-groups h4').allInnerTexts(), [`모니터링 그룹 ${await grouped.locator('.competitor-groups section').first().locator('.competitor').count()}곳`, 'AEO 노출 그룹 1곳']);
+  assert.strictEqual(await grouped.locator('.competitor-groups section .competitor.own').count(), 2);     // 그룹마다 첫 줄은 우리 브랜드
+  assert.match(await grouped.locator('#competitors .note').innerText(), /서로 비교하지 않습니다/);
+  assert.match(await grouped.locator('#definitions').innerText(), /비교 그룹/);
+  assert.strictEqual(await full.locator('.competitor-groups').count(), 0);
+  await grouped.screenshot({ path: path.join(dir, 'grouped.png'), fullPage: true });
+  const groupedStudio = await open('grouped-studio.html');
+  const groupedFrame = groupedStudio.frames().find(item => item !== groupedStudio.mainFrame());
+  assert.ok(await groupedFrame.locator('.competitor-groups [data-num]').count() > 0);                       // 그룹 그래프의 수치도 본문에서 고친다
+
   assert.deepStrictEqual(problems, []);
   await browser.close();
   console.log('OK');

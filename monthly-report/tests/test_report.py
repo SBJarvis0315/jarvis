@@ -90,6 +90,85 @@ def test_memo_can_set_the_basis_day():
         tables.parse_day("십일월", "2026-10")
 
 
+# ── 고객사별 설정: 경쟁 비교 그룹(참포도나무병원) ─────────────────────────────
+CHAMP_1130 = {"참포도나무병원": 25, "우리들병원": 53, "서울척병원": 36, "나누리병원": 23, "고도일병원": 19,
+              "청담해리슨병원": 7, "바른세상병원": 18, "윌스기념병원": 9, "21세기병원": 5, "튼튼병원": 4,
+              "현명신경외과의원": 29, "제일정형외과병원": 17, "새기준병원": 2, "강남베드로병원": 6,
+              "모커리한방병원": 5, "자생한방병원": 10, "달려라병원": 2}
+#: 11/1 은 서울척병원과 신규 7곳이 Soha 에 등록되기 전이라 Soha 기록에는 0건입니다.
+CHAMP_1101 = {"참포도나무병원": 23, "우리들병원": 49, "나누리병원": 10, "고도일병원": 19, "청담해리슨병원": 12,
+              "바른세상병원": 7, "윌스기념병원": 5, "21세기병원": 4, "튼튼병원": 4}
+
+
+def champ(day: str, counts: dict[str, int]) -> dict:
+    out = analysis(day, cited=60)
+    out["competitors"] = [{"name": name, "count": counts.get(name, 0), "visibility": 0.0, "own": name == "참포도나무병원"}
+                          for name in CHAMP_1130]
+    return out
+
+
+def test_competitor_groups_match_the_delivered_november_report():
+    """참포도나무병원 11월: 모니터링 12.6%(25/199) 3위, AEO 노출 9.6%(25/261) 4위 — 전월은 12.6% 3위, 8.7% 5위."""
+    custom = workspace.profile("참포도나무병원")
+    previous = champ("2026-11-01", CHAMP_1101)
+    # 확인된 혼입 답변(설정에 적힌 것)을 원본에 그대로 둡니다. 계산할 때 빠져야 합니다.
+    previous["prompts"][0]["text"] = custom["mixups"]["excluded"][0]["question"]
+    previous["prompts"][0]["answers"][0].update(channel="Gemini", mentioned=True)
+    before = sum(a["mentioned"] for p in previous["prompts"] for a in p["answers"])
+    result = sohamath.compute(previous, champ("2026-11-30", CHAMP_1130), period="2026-11", domain="shesmedi.co.kr",
+                              custom=custom)
+    rows = {row[0]: row[1:] for row in tables.parse("metrics", result.data["metrics"])}
+    assert rows["브랜드 점유율 · 모니터링 그룹"] == ["12.6", "12.6", "그룹 언급 199회 중 25회"]
+    assert rows["브랜드 점유율 · AEO 노출 그룹"] == ["8.7", "9.6", "그룹 언급 261회 중 25회"]
+    assert rows["브랜드 순위 · 모니터링 그룹"] == ["3", "3", "10곳 중"]
+    assert rows["브랜드 순위 · AEO 노출 그룹"] == ["5", "4", "15곳 중"]
+    assert "브랜드 점유율" not in rows and "브랜드 순위" not in rows
+    groups = tables.parse("competitorGroups", result.data["competitorGroups"])
+    assert [(name, len(members.split("|"))) for name, members in groups] == [("모니터링 그룹", 10), ("AEO 노출 그룹", 15)]
+    chart = tables.parse("competitors", result.data["competitors"])
+    assert chart[0][0] == "참포도나무병원" and len(chart) == 17
+    assert any("혼입 제외" in item and "Gemini" in item for item in result.warnings)
+    assert any("고정값" in item and "서울척병원" in item for item in result.warnings)
+    # 원본은 그대로이고, 전월 브랜드 언급은 1건 줄어든 값으로 계산됩니다.
+    assert sum(a["mentioned"] for p in previous["prompts"] for a in p["answers"]) == before
+    work = {"version": 1, "data": {"client": "참포도나무병원", "period": "2026-11", **result.data}, "assets": {}, "warnings": []}
+    assert not [item for item in validate.validate(work).fails if "metrics" in item or "순위" in item]
+    report = model.build(work["data"])["report"]
+    assert [row[4] for row in report["aiMetrics"] if row[0].startswith("브랜드 순위")] == ["rank", "rank"]
+    assert report["competitorGroups"][1][0] == "AEO 노출 그룹" and "서로 비교하지" in report["competitorNote"]
+    assert "비교 그룹" in dict(report["terms"]["definitions"])["브랜드 점유율"]
+
+
+def test_competitor_groups_only_for_the_configured_client_and_months():
+    custom = workspace.profile("참포도나무병원")
+    args = (champ("2026-09-30", CHAMP_1101), champ("2026-10-31", CHAMP_1130))
+    # 그룹 보고를 시작한 달(2026-11) 전에는 기본 양식 그대로입니다.
+    early = sohamath.compute(*args, period="2026-10", domain="shesmedi.co.kr", custom=custom)
+    names = [row[0] for row in tables.parse("metrics", early.data["metrics"])]
+    assert "브랜드 점유율" in names and "브랜드 순위" in names and "competitorGroups" not in early.data
+    # 설정이 없는 고객사도 그대로입니다.
+    assert workspace.profile("쉬즈메디병원") == {}
+    plain = sohamath.compute(champ("2026-10-31", CHAMP_1101), champ("2026-11-30", CHAMP_1130), period="2026-11",
+                             domain="shesmedi.co.kr")
+    assert "competitorGroups" not in plain.data
+    # 그룹에 든 곳이 Soha 비교 브랜드에서 빠지면 지어내지 않고 Soha 전체 기준으로 돌아가며 사유를 남깁니다.
+    short = champ("2026-12-31", CHAMP_1130)
+    short["competitors"] = [item for item in short["competitors"] if item["name"] != "튼튼병원"]
+    fallen = sohamath.compute(champ("2026-11-30", CHAMP_1130), short, period="2026-12", domain="shesmedi.co.kr",
+                              custom=custom)
+    assert "competitorGroups" not in fallen.data and any("튼튼병원" in item for item in fallen.warnings)
+
+
+def test_mixup_suspects_are_left_for_a_person_to_judge():
+    settings = workspace.profile("참포도나무병원")
+    known = settings["mixups"]["excluded"][0]
+    fresh = {"date": "2026-11-30", "channel": "Claude", "question": "새 질문"}
+    notes = workspace._mixup_notes({"mixups": [known, fresh]}, settings)
+    assert len(notes) == 1 and "Claude" in notes[0] and "원문을 읽고" in notes[0]
+    assert "직접 확인" in workspace._mixup_notes({"mixups_error": "로그인 실패"}, settings)[0]
+    assert workspace._mixup_notes({"mixups": [fresh]}, {}) == []
+
+
 def test_t03_validator_catches_out_of_month_basis(full_work):
     full_work["data"]["sohaSource"] = "2026-11-05\t2026-12-07\tsite-1\tshesmedi.co.kr"
     fails = validate.validate(full_work).fails

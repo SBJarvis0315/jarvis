@@ -407,7 +407,7 @@ function checkNumber(field, label, column, text) {
   if (!raw) return column === 1 && field === 'metrics' ? { value: '' } : { error: '이 값은 비울 수 없습니다.' };
   const value = Number(raw);
   if (!Number.isFinite(value) || value < 0) return { error: '숫자만 넣을 수 있습니다.' };
-  if (field === 'metrics' && label === '브랜드 순위') return Number.isInteger(value) && value >= 1 ? { value: String(value) } : { error: '순위는 1 이상의 정수입니다.' };
+  if (field === 'metrics' && label.split(' · ')[0] === '브랜드 순위') return Number.isInteger(value) && value >= 1 ? { value: String(value) } : { error: '순위는 1 이상의 정수입니다.' };
   if (value > 100) return { error: '비율은 0부터 100 사이입니다.' };
   return { value: tidy(value) };
 }

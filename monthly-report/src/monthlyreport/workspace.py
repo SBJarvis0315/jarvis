@@ -84,6 +84,23 @@ def _evidence(items: list[dict[str, Any]], base: Path) -> tuple[str, dict[str, s
     return tables.serialize(rows, trim_tail=False), assets
 
 
+def _mixup_notes(raw: dict[str, Any], settings: dict[str, Any]) -> list[str]:
+    """혼입 의심 답변 안내. 이미 확인해 설정에 적어 둔 답변은 빼고, 나머지는 사람이 원문을 읽고 정하게 남깁니다."""
+    if not (settings.get("mixups") or {}).get("text") and not (settings.get("mixups") or {}).get("sources"):
+        return []
+    if raw.get("mixups_error"):
+        return [f"Soha AI 혼입 확인: {raw['mixups_error']} "
+                "브랜드가 언급된 답변에 다른 곳과 섞인 답변이 없는지 직접 확인해 주세요."]
+    if "mixups" not in raw:
+        return ["Soha AI 혼입 확인: 이번 수집에서는 답변 원문을 확인하지 않았습니다."]
+    known = {(item.get("date"), item.get("channel"), item.get("question")) for item in settings["mixups"].get("excluded", [])}
+    return [
+        f"Soha AI 혼입 의심: {item['date']} {item['channel']} ‘{item['question']}’ 답변에 다른 곳과 섞였을 수 있는 "
+        "표현이 있습니다. Soha에서 원문을 읽고, 우리 브랜드로 특정되지 않으면 브랜드 언급 수치에서 1건을 빼 주세요."
+        for item in raw["mixups"] if (item["date"], item["channel"], item["question"]) not in known
+    ]
+
+
 def convert(kind: str, raw: dict[str, Any], client: str, period: str, base: Path | None = None) -> dict[str, Any]:
     """Claude 가 읽어 온 원본(raw) → 소스 파일. 계산은 전부 여기서 합니다."""
     base = base or Path.cwd()
@@ -106,8 +123,9 @@ def convert(kind: str, raw: dict[str, Any], client: str, period: str, base: Path
             raise ValueError("이 고객사의 공식 도메인을 알 수 없습니다. 소하 원본에 expected_domain 을 적어 주세요.")
         try:
             result = sohamath.compute(raw.get("previous"), raw["current"], period=period, domain=domain,
-                                      site_id=settings.get("soha_site_id", ""))
+                                      site_id=settings.get("soha_site_id", ""), custom=settings)
             data, warnings = result.data, result.warnings
+            warnings += _mixup_notes(raw, settings)
         except sohamath.SohaError as exc:
             warnings.append(f"Soha: {exc} 이 소스를 보류했습니다.")
         if raw.get("evidence") and data:

@@ -44,6 +44,22 @@ def test_reports_in_a_real_browser(full_work, setup_work, tmp_path):
     }}
     (tmp_path / "bare.html").write_text(render.client_html(bare), encoding="utf-8")
 
+    # 경쟁 비교를 그룹으로 나눠 보는 고객사(설정이 있는 고객사만): 그룹별 점유율·순위 카드와 그룹별 그래프
+    grouped = copy.deepcopy(full_work)
+    rows = []
+    for row in tables.parse("metrics", grouped["data"]["metrics"]):
+        if row[0] in ("브랜드 점유율", "브랜드 순위"):
+            rows += [[f"{row[0]} · {name}", *row[1:]] for name in ("모니터링 그룹", "AEO 노출 그룹")]
+        else:
+            rows.append(row)
+    grouped["data"]["metrics"] = tables.serialize(rows)
+    names = [row[0] for row in tables.parse("competitors", grouped["data"]["competitors"])]
+    grouped["data"]["competitorGroups"] = tables.serialize([["모니터링 그룹", "|".join(names)], ["AEO 노출 그룹", names[0]]])
+    grouped["data"]["competitorNote"] = "두 그룹은 분모가 달라 점유율을 서로 비교하지 않습니다."
+    assert validate.validate(grouped).status != "FAIL"
+    (tmp_path / "grouped.html").write_text(render.client_html(grouped), encoding="utf-8")
+    (tmp_path / "grouped-studio.html").write_text(render.studio_html(grouped), encoding="utf-8")
+
     run = subprocess.run([NODE, str(Path(__file__).with_name("browser_check.js")), str(tmp_path)],
                          capture_output=True, text=True, timeout=180)
     assert run.returncode == 0, run.stdout + run.stderr

@@ -93,7 +93,7 @@ def _row_error(field_name: str, cells: list[str], assets: dict[str, str], seen: 
         if first in seen:
             return f"‘{first}’ 행이 두 번 들어갔습니다. 지표마다 정확히 한 행만 넣습니다."
         seen.add(first)
-        rank = first == "브랜드 순위"
+        rank = first.split(tables.GROUP_MARK)[0] == "브랜드 순위"
         for position, text in enumerate(cells[1:3]):
             if position == 0 and text in tables.EMPTY:
                 continue  # 전월만 미측정
