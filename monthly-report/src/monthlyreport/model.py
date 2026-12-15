@@ -167,7 +167,8 @@ def upcoming(titles: list[list[str]], plan: list[list[str]]) -> list[list[Any]]:
 
 
 def _trim(value: float | None) -> str:
-    return f"{value:.1f}".rstrip("0").rstrip(".") if value is not None else ""
+    """비율은 딱 떨어지는 값도 소수 첫째 자리까지 적습니다(5 → 5.0)."""
+    return f"{value:.1f}" if value is not None else ""
 
 
 def used_images(bindings: dict[str, Any]) -> list[str]:

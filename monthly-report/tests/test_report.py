@@ -757,7 +757,12 @@ def test_quota_lines_and_unplanned_kinds():
     assert quota == {"롱폼": 8, "숏폼": 20, "네이버": 4}
     rows, notes = notion_source.plan_rows(quota, {"롱폼": 8, "숏폼": 12}, "12월")
     note = tables.UNPLANNED_NOTE
-    assert rows == [["롱폼", "8", ""], ["숏폼", "20", "나머지 8건은 " + note], ["네이버", "4", note]]
+    # 롱폼·숏폼은 로드맵 문구, 네이버는 롱폼 주제에 맞춘 키워드 문구가 기본입니다.
+    naver = tables.NAVER_UNPLANNED_NOTE
+    assert rows == [["롱폼", "8", ""], ["숏폼", "20", "나머지 8건은 " + note], ["네이버", "4", naver]]
+    assert naver == "롱폼 주제와 적합한 네이버용 키워드를 선별하여 순차적으로 발행하겠습니다."
+    rows, _ = notion_source.plan_rows(quota, {"숏폼": 20, "네이버": 1}, "12월")
+    assert rows == [["롱폼", "8", note], ["숏폼", "20", ""], ["네이버", "4", "나머지 3건은 " + naver]]
     assert len(notes) == 2 and all(note.startswith("발행 예정:") for note in notes)
     # 기본정보를 못 읽으면 플래너의 글 수만 쓰고, 그 사실을 알립니다.
     rows, notes = notion_source.plan_rows(None, {"롱폼": 3}, "12월")
@@ -766,13 +771,13 @@ def test_quota_lines_and_unplanned_kinds():
 
 def test_upcoming_plan_in_bindings_and_regeneration(tmp_path, monkeypatch, full_work):
     data = full_work["data"]
-    data["upcomingPlan"] = f"롱폼\t8\t\n네이버\t4\t{tables.UNPLANNED_NOTE}\n뉴스레터\t1\t{tables.UNLISTED_NOTE}"
+    data["upcomingPlan"] = f"롱폼\t8\t\n네이버\t4\t{tables.NAVER_UNPLANNED_NOTE}\n뉴스레터\t1\t{tables.UNLISTED_NOTE}"
     assert validate.validate(full_work).status != "FAIL"
     posts = model.build(data)["upcomingPosts"]
     counts = [(row[0], row[1], len(row[2])) for row in posts]
     assert counts == [("롱폼", 8, 1), ("숏폼", 1, 1), ("네이버", 4, 0), ("뉴스레터", 1, 0)]
     html = render.client_html(full_work)
-    assert tables.UNPLANNED_NOTE in html
+    assert tables.NAVER_UNPLANNED_NOTE in html
     data["upcomingPlan"] = "롱폼\t여덟\t"
     assert validate.validate(full_work).status == "FAIL"
 
@@ -1009,3 +1014,24 @@ def test_soha_now_logs_only_real_run_days():
     assert fields["결과"]["select"]["name"] == "확인 필요" and fields["새로 누름"]["number"] == 1
     failed = soha_now.log_fields({"day": "1일", "stopped": "로그인 실패"}, dt.datetime(2027, 1, 1, 0, 5, tzinfo=soha_now.KST))
     assert failed["결과"]["select"]["name"] == "실패" and "로그인" in failed["상세"]["rich_text"][0]["text"]["content"]
+
+
+def test_every_percentage_keeps_one_decimal(full_work, tmp_path, monkeypatch):
+    """딱 떨어지는 비율도 5.0%, 28.0% 처럼 소수 첫째 자리까지 적습니다(표·그래프·문안 모두)."""
+    data = full_work["data"]
+    rivals = tables.parse("competitors", data["competitors"])
+    rivals[1][1], rivals[1][2] = "5", "2"
+    data["competitors"] = tables.serialize(rivals)
+    assert model.build(data)["report"]["competitors"][1][1:] == ["5.0%", "2.0%"]
+
+    assert tables.percent_text("추천 유형 질문의 노출률도 28%로 올랐고, 점유율은 12.6%입니다.") == \
+        "추천 유형 질문의 노출률도 28.0%로 올랐고, 점유율은 12.6%입니다."
+    assert tables.percent_text("3%p 올라 100%가 되었고, 25~50% 구간은 1,234건(0%)입니다.") == \
+        "3.0%p 올라 100.0%가 되었고, 25.0~50.0% 구간은 1,234건(0.0%)입니다."
+    assert tables.percent_text("11월 30일 기준 20건, 2.0%") == "11월 30일 기준 20건, 2.0%"
+
+    monkeypatch.chdir(tmp_path)
+    prose = workspace.convert("prose", {"achievement": "노출률이 28%로 올랐습니다.", "improvement": "", "next": "",
+                                        "plans": [["제목", "노출률 30% 달성", "노출률 30%"]]}, "쉬즈메디병원", "2026-11")
+    assert prose["data"]["achievement"] == "노출률이 28.0%로 올랐습니다."
+    assert tables.parse("plans", prose["data"]["plans"]) == [["제목", "노출률 30.0% 달성", "노출률 30.0%"]]

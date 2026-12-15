@@ -53,6 +53,13 @@ CONTENT_TYPES = ("롱폼", "숏폼", "네이버")
 #: 익월 발행 예정에 적는 유형. 뒤의 둘은 플래너에 글 목록이 없어 건수와 안내 문구만 나옵니다.
 PLAN_KINDS = (*CONTENT_TYPES, "네이버 UGC", "뉴스레터")
 UNPLANNED_NOTE = "로드맵의 주력 분야와 아직 노출되지 않은 주제를 중심으로 구성해 발행할 예정입니다."
+#: 네이버 글은 월별 로드맵이 아니라 그달 롱폼 주제에 맞춰 키워드를 고릅니다.
+NAVER_UNPLANNED_NOTE = "롱폼 주제와 적합한 네이버용 키워드를 선별하여 순차적으로 발행하겠습니다."
+
+
+def unplanned_note(kind: str) -> str:
+    """익월 글이 아직 기획 전인 유형에 넣는 기본 안내 문구."""
+    return NAVER_UNPLANNED_NOTE if kind == "네이버" else UNPLANNED_NOTE
 UNLISTED_NOTE = "세부 주제는 확정되는 대로 공유드리겠습니다."
 
 EMPTY = ("", "—")
@@ -124,6 +131,11 @@ def doc_urls(text: str) -> list[str]:
 def clean_cell(value: object) -> str:
     """셀 안의 탭·개행만 공백으로 바꿉니다. 세로줄과 문장부호는 그대로 둡니다."""
     return re.sub(r"[\r\n\t]+", " ", "" if value is None else str(value)).strip()
+
+
+def percent_text(text: str) -> str:
+    """문장 속 비율을 소수 첫째 자리로 맞춥니다(28% → 28.0%, 3%p → 3.0%p). 이미 소수가 있으면 그대로 둡니다."""
+    return re.sub(r"(?<![\d.,])(\d[\d,]*)(?=(?:\s*[~–]\s*\d[\d,]*)?%)", r"\1.0", text)
 
 
 def parse(field: str, text: str) -> list[list[str]]:

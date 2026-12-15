@@ -42,7 +42,7 @@ const assert = require('assert');
   const upcomingText = await full.locator('#upcoming-lists').innerText();
   assert.match(upcomingText, /롱폼 8건[\s\S]*다음 달 긴 글[\s\S]*나머지 7건은/);
   assert.match(upcomingText, /숏폼 1건/);
-  assert.match(upcomingText, /네이버 4건\s*로드맵의 주력 분야/);
+  assert.match(upcomingText, /네이버 4건\s*롱폼 주제와 적합한 네이버용 키워드/);
   assert.doesNotMatch(upcomingText, /UGC|뉴스레터/);
 
   // T09 — 1장: 넘기기 버튼 없음, 한쪽만 있으면 폭을 채운다
@@ -101,6 +101,21 @@ const assert = require('assert');
   // 그래프의 채널 수치도 본문에서 고친다
   assert.ok(await live().locator('#comparison [data-num]').count() > 0);
   assert.ok(await live().locator('#competitors [data-num]').count() > 0);
+  // 비율은 딱 떨어지는 값도 소수 첫째 자리까지(5 → 5.0%). 초안에서 정수로 고쳐도 같습니다.
+  const rival = column => live().locator(`#competitors [data-num][data-label="다른여성병원"][data-column="${column}"]`);
+  assert.strictEqual(await rival(1).innerText(), '5.0%');
+  await rival(2).click();
+  await studio.keyboard.press('Control+A');
+  await studio.keyboard.type('6');
+  await studio.keyboard.press('Enter');
+  await studio.waitForTimeout(600);
+  assert.strictEqual(await rival(2).innerText(), '6.0%');
+  await studio.locator('aside li').filter({ hasText: '다른여성병원' }).locator('button').click();   // 원래 값으로
+  await studio.waitForTimeout(600);
+  assert.strictEqual(await rival(2).innerText(), '5.9%');
+  for (const text of await live().locator('#metrics strong, #comparison [data-num], #competitors [data-num]').allInnerTexts()) {
+    if (text.includes('%')) assert.match(text.trim(), /^\d+\.\d%$/, text);
+  }
 
   // 특이사항 — 편집본에는 늘 빈칸으로 나오고, 적었을 때만 고객용에 나온다
   const remarks = () => live().locator('#remarks');

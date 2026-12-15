@@ -421,7 +421,7 @@ function patchBinding(field, label, column, value) {
     else row[column] = number;
   } else {
     const row = report[field].find(item => item[0] === label);
-    if (row) row[column] = field === 'competitors' ? value + '%' : number;
+    if (row) row[column] = field === 'competitors' ? (number == null ? '' : number.toFixed(1)) + '%' : number;
   }
 }
 function setNumber(field, label, column, value, silent) {

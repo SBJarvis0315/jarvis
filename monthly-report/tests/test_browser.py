@@ -25,7 +25,11 @@ def test_reports_in_a_real_browser(full_work, setup_work, tmp_path):
     (tmp_path / "setup-studio.html").write_text(render.studio_html(setup_work), encoding="utf-8")
     # 네이버를 발행하는 고객사: 발행 글이 있고, 다음 달 네이버는 기획 전이라 고정 건수와 안내 문구만 있습니다.
     full_work["data"]["published"] += "\n네이버\t네이버 글\thttps://blog.naver.com/example/1\t블로그탭 3위"
-    full_work["data"]["upcomingPlan"] = f"롱폼\t8\t나머지 7건은 {tables.UNPLANNED_NOTE}\n네이버\t4\t{tables.UNPLANNED_NOTE}"
+    full_work["data"]["upcomingPlan"] = f"롱폼\t8\t나머지 7건은 {tables.UNPLANNED_NOTE}\n네이버\t4\t{tables.NAVER_UNPLANNED_NOTE}"
+    # 딱 떨어지는 비율(경쟁 병원 5%)도 화면에는 5.0% 로 나와야 합니다.
+    rivals = tables.parse("competitors", full_work["data"]["competitors"])
+    rivals[1][1] = "5"
+    full_work["data"]["competitors"] = tables.serialize(rivals)
     assert validate.validate(full_work).status != "FAIL"
     (tmp_path / "full.html").write_text(render.client_html(full_work), encoding="utf-8")
     (tmp_path / "studio.html").write_text(render.studio_html(full_work), encoding="utf-8")
@@ -85,3 +89,11 @@ def test_reports_in_a_real_browser(full_work, setup_work, tmp_path):
     manual = [cells for cells in tables.parse("web", work["data"]["web"]) if cells[3].startswith("manual-web-")]
     assert len(manual) == 1 and manual[0][0] == "ChatGPT" and manual[0][3] in work["assets"]
     assert not validate.validate(work).fails
+
+
+@pytest.mark.skipif(not _has_playwright(), reason="node 와 playwright 가 필요합니다")
+def test_web_answer_badges_follow_what_the_capture_shows():
+    """출처 칩에만 적힌 병원 이름은 언급이 아니고, 인용은 주소가 자사 도메인으로 확인될 때만입니다."""
+    run = subprocess.run([NODE, str(Path(__file__).with_name("web_judge_check.js"))],
+                         capture_output=True, text=True, timeout=120)
+    assert run.returncode == 0, run.stdout + run.stderr

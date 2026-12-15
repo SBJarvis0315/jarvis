@@ -274,11 +274,11 @@ def plan_rows(quota: dict[str, int] | None, planned: dict[str, int], label: str)
         if kind not in tables.CONTENT_TYPES:
             note = tables.UNLISTED_NOTE
         elif count == 0:
-            note = tables.UNPLANNED_NOTE
+            note = tables.unplanned_note(kind)
             notes.append(f"발행 예정: {label} {kind} 예정 글이 플래너에 없어 고정 건수({fixed}건)와 안내 문구로 채웠습니다. "
                          "건수와 문구가 맞는지 확인하세요.")
         elif count < fixed:
-            note = f"나머지 {fixed - count}건은 " + tables.UNPLANNED_NOTE
+            note = f"나머지 {fixed - count}건은 " + tables.unplanned_note(kind)
             notes.append(f"발행 예정: {label} {kind} 예정 글이 {count}건으로 고정 건수({fixed}건)보다 적어 "
                          "나머지는 안내 문구로 채웠습니다.")
         elif fixed and count > fixed:
