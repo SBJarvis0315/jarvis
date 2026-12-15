@@ -52,17 +52,48 @@ def test_t03_latest_analysis_returned_for_past_month_is_rejected():
 
 
 def test_t03_wrong_previous_analysis_is_dropped_but_current_kept():
-    result = sohamath.compute(analysis("2026-11-01", cited=81), analysis("2026-11-30", cited=94),
+    result = sohamath.compute(analysis("2026-11-05", cited=81), analysis("2026-11-30", cited=94),
                               period="2026-11", domain="shesmedi.co.kr")
     row = next(r for r in tables.parse("metrics", result.data["metrics"]) if r[0] == "우리 사이트 인용률")
-    assert row[1] == "" and row[2] == "18.36"
+    assert row[1] == "" and row[2] == "18.4"
     assert any("전월" in item for item in result.warnings)
 
 
+def test_next_first_stands_in_for_missing_month_end():
+    """말일 분석이 없으면 익월 1일 분석을 월말 값으로 쓰고, 확인할 항목에 적습니다."""
+    result = sohamath.compute(analysis("2026-11-01", cited=60), analysis("2026-12-01", cited=94),
+                              period="2026-11", domain="shesmedi.co.kr")
+    row = next(r for r in tables.parse("metrics", result.data["metrics"]) if r[0] == "우리 사이트 인용률")
+    assert row[1] and row[2]
+    notes = [item for item in result.warnings if "기준일" in item]
+    assert len(notes) == 2 and "익월 1일(11월 1일)" in notes[0] and "익월 1일(12월 1일)" in notes[1]
+    assert "요청 메모" in notes[0]
+    work = {"version": 1, "data": {"client": "쉬즈메디병원", "period": "2026-11", **result.data}, "assets": {}, "warnings": []}
+    assert not any("분석일" in item for item in validate.validate(work).fails)
+    # 말일 분석이면 아무 말도 붙지 않습니다.
+    clean = sohamath.compute(analysis("2026-10-31", cited=60), analysis("2026-11-30", cited=94),
+                             period="2026-11", domain="shesmedi.co.kr")
+    assert not any("기준일" in item for item in clean.warnings)
+
+
+def test_memo_can_set_the_basis_day():
+    manual = {**analysis("2026-11-08", cited=60), "basis": "manual"}
+    result = sohamath.compute(manual, analysis("2026-11-30", cited=94), period="2026-11", domain="shesmedi.co.kr")
+    assert any("요청 메모에 따라 11월 8일" in item for item in result.warnings)
+    assert tables.parse("sohaSource", result.data["sohaSource"])[0][4:6] == ["manual", ""]
+    work = {"version": 1, "data": {"client": "쉬즈메디병원", "period": "2026-11", **result.data}, "assets": {}, "warnings": []}
+    assert not any("분석일" in item for item in validate.validate(work).fails)
+    assert tables.parse_day("11/1", "2026-10").isoformat() == "2026-11-01"
+    assert tables.parse_day("1월 1일", "2026-12").isoformat() == "2027-01-01"
+    assert tables.parse_day("2026-10-26", "2026-10").isoformat() == "2026-10-26"
+    with pytest.raises(ValueError):
+        tables.parse_day("십일월", "2026-10")
+
+
 def test_t03_validator_catches_out_of_month_basis(full_work):
-    full_work["data"]["sohaSource"] = "2026-11-01\t2026-12-07\tsite-1\tshesmedi.co.kr"
+    full_work["data"]["sohaSource"] = "2026-11-05\t2026-12-07\tsite-1\tshesmedi.co.kr"
     fails = validate.validate(full_work).fails
-    assert any("2026-11-01" in item for item in fails) and any("2026-12-07" in item for item in fails)
+    assert any("2026-11-05" in item for item in fails) and any("2026-12-07" in item for item in fails)
 
 
 def test_filter_left_on_is_rejected():
@@ -74,11 +105,13 @@ def test_filter_left_on_is_rejected():
 
 # ── T04 인용률 ──────────────────────────────────────────────────────────────
 def test_t04_citation_rate_matches_reviewed_case(full_work):
-    assert sohamath.rate(60, 510) == 11.76 and sohamath.rate(94, 512) == 18.36
+    assert sohamath.rate(60, 510) == 11.8 and sohamath.rate(94, 512) == 18.4
+    # 원래 값에서 한 번만 반올림합니다(두 번 반올림하면 3.0, 23.4 가 됩니다).
+    assert sohamath.rate(25, 848) == 2.9 and sohamath.rate(198, 848) == 23.3
     assert sohamath.delta_pp((60, 510), (94, 512)) == 6.59  # 원시 비율로 계산한 뒤 반올림
     rows = tables.parse("metrics", full_work["data"]["metrics"])
     row = [r for r in rows if r[0] == "우리 사이트 인용률"]
-    assert len(row) == 1 and row[0][1:3] == ["11.76", "18.36"]
+    assert len(row) == 1 and row[0][1:3] == ["11.8", "18.4"]
     assert row[0][3] == "512개 AI 답변 중 94개에서 인용"
 
 
@@ -170,7 +203,7 @@ def test_search_table_matches_november_numbers():
     fields, warnings = googlemath.search_table(search(), "2026-11")
     assert tables.parse("search", fields["search"]) == [
         ["검색 노출", "97,162", "171,087", "+76.1%"], ["검색 클릭", "2,169", "3,144", "+45.0%"],
-        ["클릭률", "2.23%", "1.84%", "−0.39%p"], ["평균 게재 순위", "4.8위", "4.8위", "변동 없음"]]
+        ["클릭률", "2.2%", "1.8%", "−0.4%p"], ["평균 게재 순위", "4.8위", "4.8위", "변동 없음"]]
     assert fields["searchNote"] == "검색 범위는 shesmedi.co.kr/blog/입니다." and not warnings
 
 
@@ -379,7 +412,29 @@ def test_soha_collector_reads_last_run_of_each_month():
     result = sohamath.compute(raw["previous"], raw["current"], period="2026-11", domain="shesmedi.co.kr")
     rows = {row[0]: row for row in tables.parse("metrics", result.data["metrics"])}
     assert rows[tables.CITATION_KPI][1:3] == ["25", "50"]
-    assert not result.warnings
+    assert len(result.warnings) == 1 and "마지막 분석(10월 26일)" in result.warnings[0]
+
+
+def test_soha_collector_prefers_month_end_then_next_first():
+    from datetime import date
+
+    from monthlyreport import soha_source
+
+    class Later(FakeSoha):
+        runs = (*FakeSoha.runs, {"runId": "r-nov1", "analysisDate": "2026-11-01", "finalizedAt": "2026-10-31T17:00:00+00:00"},
+                {"runId": "r-dec1", "analysisDate": "2026-12-01", "finalizedAt": "2026-11-30T17:00:00+00:00"})
+
+    raw = soha_source.collect(Later(), "2026-11", "https://www.shesmedi.co.kr/")
+    # 11월은 말일(30일) 분석이 있어 그대로, 10월은 말일이 없어 11월 1일 분석을 씁니다.
+    assert (raw["previous"]["date"], raw["current"]["date"]) == ("2026-11-01", "2026-11-30")
+    assert (raw["previous"]["basis"], raw["current"]["basis"]) == ("next_first", "")
+    october = soha_source.collect(Later(), "2026-10", "https://www.shesmedi.co.kr/")
+    assert october["current"]["date"] == "2026-11-01" and october["previous"] is None
+    # 요청 메모가 기준일을 정하면 그날 분석만 씁니다. 없는 날이면 멈춥니다.
+    chosen = soha_source.collect(Later(), "2026-11", "https://www.shesmedi.co.kr/", previous_day=date(2026, 10, 26))
+    assert (chosen["previous"]["date"], chosen["previous"]["basis"]) == ("2026-10-26", "manual")
+    with pytest.raises(soha_source.SohaAccessError, match="2026-10-20"):
+        soha_source.collect(Later(), "2026-11", "https://www.shesmedi.co.kr/", previous_day=date(2026, 10, 20))
 
 
 def test_soha_collector_holds_citation_rate_when_summary_disagrees():
@@ -469,7 +524,7 @@ def test_google_collector_finds_property_across_two_accounts():
     fields, notes = googlemath.search_table(raw["search"], "2026-11")
     assert "+76.1%" in fields["search"] and not notes
     fields, notes = googlemath.ga_tables(raw["ga"], "2026-11")
-    assert "72.00%" in fields["ga"] and not notes
+    assert "72.0%" in fields["ga"] and not notes
 
 
 def test_google_collector_never_turns_missing_into_zero():
@@ -506,17 +561,17 @@ def test_google_collector_never_turns_missing_into_zero():
 
 
 def test_human_corrected_numbers_survive_regeneration(full_work):
-    data = copy.deepcopy(full_work["data"])  # 원본에서 새로 읽은 값(18.36)
-    override = {"field": "metrics", "label": tables.CITATION_KPI, "column": 2, "from": "18.36", "to": "19.1"}
+    data = copy.deepcopy(full_work["data"])  # 원본에서 새로 읽은 값(18.4)
+    override = {"field": "metrics", "label": tables.CITATION_KPI, "column": 2, "from": "18.4", "to": "19.1"}
     kept, notes = workspace.apply_overrides(data, [override, {"field": "published", "label": "x", "column": 1}])
     row = next(cells for cells in tables.parse("metrics", data["metrics"]) if cells[0] == tables.CITATION_KPI)
     assert row[2] == "19.1" and kept == [override] and notes == []
     assert not validate.validate({**full_work, "data": data}).fails
-    assert "18.36 → 19.1" in workspace.override_notes({"overrides": kept})[0]
+    assert "18.4 → 19.1" in workspace.override_notes({"overrides": kept})[0]
 
     # 원본이 그 사이 달라졌으면 사람이 고친 값을 유지하되 알려 줍니다.
     data = copy.deepcopy(full_work["data"])
-    data["metrics"] = data["metrics"].replace("\t18.36\t", "\t18.9\t")
+    data["metrics"] = data["metrics"].replace("\t18.4\t", "\t18.9\t")
     kept, notes = workspace.apply_overrides(data, [override])
     assert "새로 읽은 값(18.9)" in notes[0] and "\t19.1\t" in data["metrics"]
 
@@ -590,7 +645,7 @@ def test_missing_evidence_areas_need_review(full_work):
     work["data"]["soha"] = ""
     work["data"]["web"] = ""
     result = validate.validate(work)
-    assert any("Soha 노출 사례" in item for item in result.reviews)
+    assert any("Soha AI 노출 사례" in item for item in result.reviews)
     assert any("AI 웹 답변" in item for item in result.reviews)
 
 
@@ -766,7 +821,7 @@ def test_monthly_enqueue_skips_low_tier_setup_months_and_months_before_start():
 def test_setup_report_shows_only_filled_cards_and_allows_shared_documents(setup_work):
     result = validate.validate(setup_work)
     assert not result.fails
-    assert not any("AI 웹 답변" in item or "Soha 노출 사례" in item for item in result.reviews)
+    assert not any("AI 웹 답변" in item or "Soha AI 노출 사례" in item for item in result.reviews)
     bindings = model.build(setup_work["data"])
     assert [title for title, *_ in bindings["report"]["summary"]] == ["이번 달 완료한 작업", "진행 중인 작업", "다음 달에 할 일"]
     assert bindings["report"]["setup"]["cited"] == ["샘플의원 어때?"]

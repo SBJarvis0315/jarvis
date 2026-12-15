@@ -56,7 +56,7 @@ def test_reports_in_a_real_browser(full_work, setup_work, tmp_path):
 
     # 고친 편집본을 다시 올리면 사람이 고친 수치와 기록이 남습니다.
     work = render.load_work(tmp_path / "corrected-studio.html")
-    assert work["overrides"] == [{"field": "metrics", "label": tables.CITATION_KPI, "column": 2, "from": "18.36", "to": "19.1"}]
+    assert work["overrides"] == [{"field": "metrics", "label": tables.CITATION_KPI, "column": 2, "from": "18.4", "to": "19.1"}]
     row = next(cells for cells in tables.parse("metrics", work["data"]["metrics"]) if cells[0] == tables.CITATION_KPI)
     assert row[2] == "19.1"
     # 사람이 넣은 캡처와 특이사항도 편집본에 남고, 검사를 통과하는 형식입니다.

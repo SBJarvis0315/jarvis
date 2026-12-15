@@ -185,8 +185,9 @@ def assemble(client: str, period: str) -> tuple[dict[str, Any], Path]:
             before, original = old.get("data", {}).get(name, ""), old.get("draft", {}).get(name, "")
             if before != original and name not in forced:
                 data[name] = before
-        if old.get("data", {}).get("remarks"):  # 특이사항은 사람만 쓰는 칸입니다.
-            data["remarks"] = old["data"]["remarks"]
+        for name in ("remarks", "hiddenBoxes"):  # 특이사항과 뺀 칸은 사람만 정합니다. 다시 생성해도 그대로 둡니다.
+            if old.get("data", {}).get(name):
+                data[name] = old["data"][name]
         if old.get("manualWeb"):  # 사람이 넣고 뺀 AI 웹 답변 캡처 목록은 다시 수집해도 그대로 둡니다.
             data["web"] = old.get("data", {}).get("web", "")
             for cells in tables.parse("web", data["web"]):
@@ -234,13 +235,21 @@ def apply_overrides(data: dict[str, str], overrides: Any) -> tuple[list[dict[str
             continue
         row += [""] * (column + 1 - len(row))
         before, after = str(item.get("from", "")), str(item.get("to", ""))
-        if row[column] not in (before, after):
+        if row[column] not in (before, after) and not _same_number(row[column], before):
             notes.append(f"{where}: 새로 읽은 값({row[column] or '빈칸'})이 고칠 당시 값({before or '빈칸'})과 다릅니다. "
                          f"사람이 고친 값({after or '빈칸'})을 유지했습니다.")
         row[column] = after
         data[field] = tables.serialize(rows)
         kept.append({"field": field, "label": label, "column": column, "from": before, "to": after})
     return kept, notes
+
+
+def _same_number(shown: str, recorded: str) -> bool:
+    """예전 초안은 소수 둘째 자리(18.36)로 적었습니다. 첫째 자리로 맞춘 값(18.4)과 같은 수로 봅니다."""
+    try:
+        return abs(round(float(recorded) + 1e-9, 1) - float(shown)) < 1e-9
+    except ValueError:
+        return False
 
 
 def override_notes(work: dict[str, Any]) -> list[str]:

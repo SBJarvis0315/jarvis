@@ -21,6 +21,25 @@ const terms = report.terms;
 const num = (field, label, column, raw, shown) => !report.editing ? escape(shown)
   : `<span data-num data-field="${escape(field)}" data-label="${escape(label)}" data-column="${column}" data-raw="${escape(raw ?? '')}" data-shown="${escape(shown)}">${escape(shown)}</span>`;
 const monthHeaders = [report.previousMonth + '월', report.month + '월'];
+// ── 뺀 칸: 기획 매니저가 초안에서 ×로 뺀 칸은 자료가 없는 칸과 똑같이 처리해 자리가 자연스럽게 메워집니다.
+const hiddenBoxes = new Set(report.hidden ?? []);
+const gone = key => hiddenBoxes.has(key);
+if (hiddenBoxes.size) {
+  report.summary = report.summary.filter(([title]) => !gone('summary:' + title));
+  report.aiMetrics = report.aiMetrics.filter(([title]) => !gone('metric:' + title));
+  if (gone('new-questions')) report.newQuestions = [];
+  if (gone('comparison')) { report.channels = []; report.categories = []; }
+  if (gone('competitors')) report.competitors = [];
+  if (gone('soha-evidence')) report.sohaEvidence = [];
+  if (gone('web-evidence')) report.webEvidence = [];
+  if (gone('gsc')) report.search = null;
+  if (gone('ga')) report.analytics = null;
+  if (report.setup) {
+    if (gone('planning')) report.setup.planning = [];
+    if (gone('cited')) report.setup.cited = [];
+  }
+}
+const boxTitle = title => report.editing ? ` data-box-title="${escape(title)}"` : '';
 
 put('report-client', report.client);
 put('report-title', `${report.month}월 월간 리포트`);
@@ -108,15 +127,15 @@ const webEvidence = (report.webEvidence ?? []).filter(item =>
   item.image && item.question && item.platform && item.observedOn && (item.mentioned || item.citedUrl)
 );
 const webSlides = webEvidence;
-const sohaNote = '더 많은 답변은 <a href="https://www.soha-ai.com/login" target="_blank" rel="noopener noreferrer">소하 AI</a>에서 확인할 수 있습니다.';
+const sohaNote = '더 많은 답변은 <a href="https://www.soha-ai.com/login" target="_blank" rel="noopener noreferrer">Soha AI</a>에서 확인할 수 있습니다.';
 const webNote = 'AI 서비스에서 직접 확인한 답변 중 일부를 캡처했습니다.';
 const galleries = [
-  ['Soha 노출 사례', sohaNote, report.sohaEvidence ?? [], 3],
-  ['AI 웹 답변', webNote, webSlides, 10],
+  ['Soha AI 노출 사례', sohaNote, report.sohaEvidence ?? [], 3, 'soha-evidence'],
+  ['AI 웹 답변', webNote, webSlides, 10, 'web-evidence'],
 ];
-render('ai-evidence', galleries.filter(([, , items]) => items.length).map(([heading, note, items, limit]) => {
+render('ai-evidence', galleries.filter(([, , items]) => items.length).map(([heading, note, items, limit, key]) => {
   const slides = items.slice(0, limit);
-  return `<section class="panel evidence-panel" aria-label="${heading}">
+  return `<section class="panel evidence-panel" aria-label="${heading}"${report.editing ? ` data-box="${key}"` : ''}>
     <div class="panel-head"><h3>${heading}</h3></div>
     <p class="note">${note}</p>
     <div class="evidence-track" aria-label="${heading} 캡처 목록">${slides.map((item, index) => {
@@ -189,19 +208,21 @@ if (analytics) {
 }
 put('plan-title', report.nextMonth + (report.setup ? '월 계획' : '월 개선 계획'));
 // 발행 전 양식은 확인할 지표를 적지 않아도 됩니다(비우면 그 줄이 나오지 않습니다).
-render('plans', report.plans.map(([title, content, measure], i) => `<article><h3 data-prose="plan-${i}-0">${escape(title)}</h3><p data-prose="plan-${i}-1">${escape(content)}</p>${report.setup && !measure && !report.editing ? '' : `<small><b>확인할 지표</b><br><span data-prose="plan-${i}-2">${escape(measure)}</span></small>`}</article>`).join(''));
+// 문구 칸의 번호(i)는 원래 순서를 그대로 씁니다. 뺀 계획만 건너뜁니다.
+const planItems = report.plans.map((plan, i) => [plan, i]).filter(([[title]]) => !title || !gone('plan:' + title));
+render('plans', planItems.map(([[title, content, measure], i]) => `<article${boxTitle(title)}><h3 data-prose="plan-${i}-0">${escape(title)}</h3><p data-prose="plan-${i}-1">${escape(content)}</p>${report.setup && !measure && !report.editing ? '' : `<small><b>확인할 지표</b><br><span data-prose="plan-${i}-2">${escape(measure)}</span></small>`}</article>`).join(''));
 // 특이사항: 기획 매니저가 편집본에서 적었을 때만 고객용에 나옵니다.
 if (report.remarks || report.editing) put('remarks', report.remarks ?? ''); else $('remarks-panel').remove();
 put('publication-summary', `${report.month}월 발행 콘텐츠`);
 put('upcoming-summary', `${report.nextMonth}월 발행 예정 콘텐츠`);
 // 네이버는 그 유형을 발행하는 고객사에만 나옵니다.
-const contentGroups = [['롱폼', 'long'], ['숏폼', 'short'], ['네이버', 'naver']].filter(([, key]) => key !== 'naver' || publishedPosts.naver?.length);
+const contentGroups = [['롱폼', 'long'], ['숏폼', 'short'], ['네이버', 'naver']].filter(([label, key]) => (key !== 'naver' || publishedPosts.naver?.length) && !gone('published:' + label));
 render('content-lists', contentGroups.map(([label, key]) => {
   const posts = publishedPosts[key];
-  return `<section class="publication-group"><h3>${label} ${posts.length}건</h3>
+  return `<section class="publication-group"${boxTitle(label)}><h3>${label} ${posts.length}건</h3>
     <ul class="publication-rows">${posts.map(([title, url, rank, image]) => `<li>
       <a href="${escape(url)}" target="_blank" rel="noopener noreferrer">${escape(title)}</a>
-      <span class="rank-badge ${rank ? '' : 'unrecorded'}">${escape(rank || '순위 기록 없음')}</span>
+      ${rank ? `<span class="rank-badge">${escape(rank)}</span>` : '<span></span>'}
       <span class="capture-cell">${image ? `<button type="button" data-capture="${escape(image)}" data-title="${escape(title)}" aria-haspopup="dialog">캡처 보기</button>` : ''}</span>
     </li>`).join('')}</ul></section>`;
 }).join(''));
@@ -244,8 +265,8 @@ if (!report.aiMetrics.length && !report.newQuestions.length && !report.sohaEvide
   if (!report.competitors.length) $('competitors').closest('article').hidden = true;
 }
 if (!report.summary.length) { $('readout').remove(); document.querySelector('nav a[href="#top"]')?.remove(); }
-if (!publishedPosts.long.length && !publishedPosts.short.length && !publishedPosts.naver?.length) $('published').remove();
-if (!report.plans.length && !upcomingPosts.length) { $('plan').remove(); document.querySelector('nav a[href="#plan"]')?.remove(); }
+if (!contentGroups.some(([, key]) => publishedPosts[key]?.length)) $('published').remove();
+if (!planItems.length && !upcomingPosts.length) { $('plan').remove(); document.querySelector('nav a[href="#plan"]')?.remove(); }
 
 // ── 콘텐츠 발행 전(세팅 월) 양식: 작업 내역 · 기획/제작 현황 · 출발선 수치 ──
 const setup = report.setup;
@@ -259,9 +280,9 @@ else {
   const stateClass = text => /완료/.test(text) ? '' : /진행/.test(text) ? 'doing' : 'todo';
   const linkable = url => /^https?:\/\/[^\s"'<>]+$/.test(url ?? '');
   // 초안에서는 모든 카드를 줄 단위로 고칩니다. 고객용에는 제목과 내용이 있는 카드만 나옵니다.
-  const cards = setup.work.map((card, index) => [card, index]).filter(([card]) => report.editing || (card.title && card.items.length));
+  const cards = setup.work.map((card, index) => [card, index]).filter(([card]) => (report.editing || (card.title && card.items.length)) && !(card.title && gone('work:' + card.title)));
   render('work-list', cards.map(([card, i]) => report.editing
-    ? `<article class="panel work"><div class="work-head"><h3 data-prose="sw-${i}-title">${escape(card.title)}</h3><span class="state ${stateClass(card.state)}" data-prose="sw-${i}-state">${escape(card.state)}</span></div>
+    ? `<article class="panel work"${boxTitle(card.title)}><div class="work-head"><h3 data-prose="sw-${i}-title">${escape(card.title)}</h3><span class="state ${stateClass(card.state)}" data-prose="sw-${i}-state">${escape(card.state)}</span></div>
         <p class="why" data-prose="sw-${i}-why">${escape(card.why)}</p>
         <div class="work-items" data-prose="sw-${i}-items">${escape(card.items.join('\n'))}</div>
         <div class="docs">참고 자료<div data-prose="sw-${i}-docs">${escape(card.docs.map(([label, url]) => url ? `${label} | ${url}` : label).join('\n'))}</div></div></article>`
@@ -289,5 +310,46 @@ else {
   // 익월 글 목록은 위의 기획·제작 현황 표에 이미 있습니다.
   const upcomingPanel = document.querySelector('.upcoming-panel');
   if (upcomingPanel) upcomingPanel.hidden = true;
-  if ($('plan') && !report.plans.length && !report.remarks && !report.editing) drop('plan');
+  if ($('plan') && !planItems.length && !report.remarks && !report.editing) drop('plan');
+}
+
+// ── 뺀 칸 마무리: 자료와 상관없는 칸을 지우고, 칸이 하나도 남지 않은 영역은 제목·목차까지 뺍니다.
+for (const [key, node] of [['definitions', document.querySelector('.metric-guide')], ['published', $('published')],
+  ['upcoming', document.querySelector('.upcoming-panel')], ['notice', document.querySelector('.notice')]]) {
+  if (gone(key) && node) node.remove();
+}
+for (const section of document.querySelectorAll('main > section[id]')) {
+  if ([...section.querySelectorAll('.panel, .card, article')].some(node => !node.closest('[hidden]'))) continue;
+  document.querySelector(`nav a[href="#${section.id}"]`)?.remove();
+  section.remove();
+}
+// 초안에서만: 칸마다 × 단추를 답니다. 누르면 그 칸이 고객용에서 빠집니다(왼쪽 ‘뺀 칸’에서 되살립니다).
+if (report.editing) {
+  const boxes = [];
+  const add = (node, key, label) => { if (node && key && !node.closest('[hidden]')) boxes.push([node, key, label]); };
+  const each = (selector, read) => document.querySelectorAll(selector).forEach(node => add(node, ...read(node)));
+  each('#readout article', node => { const title = node.querySelector('strong').textContent; return ['summary:' + title, '요약 · ' + title]; });
+  each('#metrics .card', node => { const title = node.querySelector('h3').textContent; return ['metric:' + title, title]; });
+  add(document.querySelector('.metric-guide'), 'definitions', '지표 설명');
+  each('.evidence-panel', node => [node.dataset.box, node.getAttribute('aria-label')]);
+  add($('new-questions'), 'new-questions', '이번 달 새로 노출된 질문');
+  add($('comparison')?.closest('article'), 'comparison', '전월과 이번 달 비교');
+  add($('competitors')?.closest('article'), 'competitors', terms.competitorsTitle);
+  add($('cited'), 'cited', '현재 인용·언급되고 있는 질문');
+  add($('gsc')?.closest('article'), 'gsc', '구글 검색 성과');
+  add(document.querySelector('.ga-panel'), 'ga', '홈페이지 유입 분석');
+  add(document.querySelector('#published .panel'), 'published', `${report.month}월 발행 콘텐츠`);
+  each('.publication-group', node => ['published:' + node.dataset.boxTitle, '발행 콘텐츠 · ' + node.dataset.boxTitle]);
+  each('#plans article', node => node.dataset.boxTitle ? ['plan:' + node.dataset.boxTitle, '계획 · ' + node.dataset.boxTitle] : ['', '']);
+  add(document.querySelector('.upcoming-panel'), 'upcoming', `${report.nextMonth}월 발행 예정 콘텐츠`);
+  add(document.querySelector('.notice'), 'notice', '이번 달 리포트 안내');
+  each('#work-list .work', node => node.dataset.boxTitle ? ['work:' + node.dataset.boxTitle, '작업 내역 · ' + node.dataset.boxTitle] : ['', '']);
+  add($('planning'), 'planning', '콘텐츠 기획·제작 현황');
+  for (const [node, key, label] of boxes) {
+    const button = Object.assign(document.createElement('button'), { type: 'button', className: 'box-x', textContent: '×', title: '이 칸 빼기' });
+    button.setAttribute('aria-label', `${label} 칸 빼기`);
+    button.addEventListener('click', event => { event.stopPropagation(); parent.postMessage({ kind: 'leadgen-hide', key, label }, '*'); });
+    node.classList.add('box');
+    node.append(button);
+  }
 }

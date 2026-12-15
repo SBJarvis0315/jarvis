@@ -121,6 +121,8 @@ def build(data: dict[str, str]) -> dict[str, Any]:
         "analytics": ({"rows": rows["ga"], "channels": rows["gaChannels"], "note": data.get("gaNote", "").strip()}
                       if rows["ga"] or rows["gaChannels"] else None),
         "terms": terms(data["client"], data.get("industry", "")),
+        # 기획 매니저가 초안에서 ×로 뺀 칸의 열쇠
+        "hidden": [row[0] for row in tables.parse("hiddenBoxes", data.get("hiddenBoxes", "")) if row and row[0]],
         # 콘텐츠 발행 전 양식일 때만: 착수일, 작업 내역 카드, 기획·제작 현황, 지금 노출되고 있는 질문
         "setup": {
             "startDate": data.get("startDate", ""),
@@ -155,7 +157,7 @@ def upcoming(titles: list[list[str]], plan: list[list[str]]) -> list[list[Any]]:
 
 
 def _trim(value: float | None) -> str:
-    return f"{value:.2f}".rstrip("0").rstrip(".") if value is not None else ""
+    return f"{value:.1f}".rstrip("0").rstrip(".") if value is not None else ""
 
 
 def used_images(bindings: dict[str, Any]) -> list[str]:
