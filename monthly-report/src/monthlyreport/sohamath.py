@@ -23,7 +23,8 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
+from fractions import Fraction
 from typing import Any
 
 from . import tables
@@ -37,7 +38,17 @@ def rate(numerator: int, denominator: int) -> float | None:
     """분모가 0이면 미측정(None), 양수 분모에서 0건이면 0.0 입니다."""
     if denominator <= 0:
         return None
-    return round(numerator / denominator * 100, 2)
+    return _one(Fraction(numerator * 100, denominator))
+
+
+def _one(value: Fraction | float | int) -> float:
+    """소수 첫째 자리까지, 원래 값에서 한 번만 반올림합니다(25/848 → 2.9, 198/848 → 23.3)."""
+    exact = value if isinstance(value, Fraction) else Fraction(str(value))
+    tenths = exact * 10
+    whole = tenths.numerator // tenths.denominator
+    if tenths - whole >= Fraction(1, 2):
+        whole += 1
+    return whole / 10
 
 
 def delta_pp(previous: tuple[int, int], current: tuple[int, int]) -> float | None:
@@ -45,6 +56,26 @@ def delta_pp(previous: tuple[int, int], current: tuple[int, int]) -> float | Non
     if previous[1] <= 0 or current[1] <= 0:
         return None
     return round((current[0] / current[1] - previous[0] / previous[1]) * 100, 2)
+
+
+BASIS_HELP = "다른 날짜가 맞다면 요청 메모에 ‘소하 {label} 기준일 M/D’처럼 적고 ‘다시 생성’해 주세요."
+
+
+def basis_note(analysis: dict[str, Any], period: str, label: str) -> str:
+    """월말 값으로 말일이 아닌 분석을 썼을 때 사람이 확인할 문장. 말일 분석이면 빈 문자열."""
+    start, end = tables.month_range(period)
+    observed = date.fromisoformat(str(analysis["date"]))
+    month = start.month
+    day = f"{observed.month}월 {observed.day}일"
+    if analysis.get("basis") == "manual":
+        return f"Soha AI {label} 기준일: 요청 메모에 따라 {day} 분석을 {month}월 말 값으로 썼습니다."
+    if observed == end:
+        return ""
+    if observed > end:
+        return (f"Soha AI {label} 기준일: {month}월 말일({end.day}일) 분석이 없어 익월 1일({day}) 분석을 "
+                f"{month}월 말 값으로 썼습니다. " + BASIS_HELP.format(label=label))
+    return (f"Soha AI {label} 기준일: {month}월 말일과 익월 1일 분석이 모두 없어 그 달의 마지막 분석({day})을 썼습니다. "
+            + BASIS_HELP.format(label=label))
 
 
 @dataclass
@@ -94,7 +125,11 @@ def check_analysis(analysis: dict[str, Any], *, period: str, domain: str, site_i
         observed = date.fromisoformat(str(analysis.get("date", "")))
     except ValueError as exc:
         raise SohaError(f"분석일을 읽을 수 없습니다: {analysis.get('date')!r}") from exc
-    if not start <= observed <= end:
+    # 말일 분석이 없으면 익월 1일 분석을 월말 값으로 씁니다. 요청 메모가 정한 기준일은 앞뒤 한 달 안에서 받습니다.
+    allowed = (start, end + timedelta(days=1))
+    if analysis.get("basis") == "manual":
+        allowed = (start - timedelta(days=31), end + timedelta(days=31))
+    if not allowed[0] <= observed <= allowed[1]:
         raise SohaError(
             f"{period} 분석을 요청했는데 {observed.isoformat()} 결과가 돌아왔습니다. "
             "최신값이나 다른 달의 분석은 사용하지 않습니다."
@@ -148,7 +183,7 @@ def citation_counts(analysis: dict[str, Any]) -> tuple[tuple[int, int] | None, s
 def _fmt(value: float | None) -> str:
     if value is None:
         return ""
-    text = f"{value:.2f}".rstrip("0").rstrip(".")
+    text = f"{_one(value):.1f}".rstrip("0").rstrip(".")
     return text or "0"
 
 
@@ -172,6 +207,13 @@ def compute(
         except SohaError as exc:
             result.warnings.append(f"Soha 전월 분석: {exc} 전월 칸을 비웠습니다.")
             previous = None
+    if previous is not None and str(previous.get("date")) >= str(current.get("date")):
+        result.warnings.append("Soha 전월 분석: 전월 기준일이 당월 기준일보다 앞서지 않아 전월 칸을 비웠습니다.")
+        previous = None
+    for analysis, month, label in ((previous, tables.shift(period, -1), "전월"), (current, period, "당월")):
+        note = basis_note(analysis, month, label) if analysis else ""
+        if note:
+            result.warnings.append(note)
 
     cur_pairs = _dedupe(current)
     prev_pairs = _dedupe(previous) if previous else []
@@ -292,5 +334,6 @@ def compute(
     result.data["sohaSource"] = tables.serialize([[
         str(previous.get("date")) if previous else "", str(current.get("date")),
         str(current.get("site_id") or ""), _bare(str(current.get("domain") or "")),
+        str(previous.get("basis") or "") if previous else "", str(current.get("basis") or ""),
     ]])
     return result

@@ -293,7 +293,8 @@ def validate(work: Any) -> Result:
         if not source:
             result.reviews.append("Soha 수치의 분석일 근거(sohaSource)가 없습니다. 어느 분석일 기준인지 확인하세요.")
         else:
-            cells = source[0] + [""] * 4
+            cells = source[0] + [""] * 6
+            manual = {"전월": cells[4] == "manual", "당월": cells[5] == "manual"}
             for label, text, period in (("전월", cells[0], tables.shift(data["period"], -1)),
                                          ("당월", cells[1], data["period"])):
                 if not text and label == "전월":
@@ -304,7 +305,8 @@ def validate(work: Any) -> Result:
                 except ValueError:
                     result.fails.append(f"Soha {label} 분석일을 읽을 수 없습니다: {text!r}")
                     continue
-                if not start <= observed <= end:
+                # 말일 분석이 없을 때의 익월 1일 분석, 요청 메모가 정한 기준일은 받습니다.
+                if not start <= observed <= end + timedelta(days=1) and not manual[label]:
                     result.fails.append(
                         f"Soha {label} 분석일 {text}이 {period} 밖입니다. 다른 달이나 최신 분석의 수치를 섞지 않습니다."
                     )
@@ -327,7 +329,7 @@ def validate(work: Any) -> Result:
 
     # ── 소하 수치가 있으면 두 증빙 영역은 필수입니다(발행 전 양식은 출발선 수치만 싣습니다) ──
     if data.get("metrics", "").strip() and not setup:
-        for field_name, label in (("soha", "Soha 노출 사례"), ("web", "AI 웹 답변")):
+        for field_name, label in (("soha", "Soha AI 노출 사례"), ("web", "AI 웹 답변")):
             if tables.parse(field_name, data.get(field_name, "")):
                 continue
             if any(str(item).startswith(label + ":") for item in warnings):

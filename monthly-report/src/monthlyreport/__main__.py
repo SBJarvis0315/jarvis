@@ -64,6 +64,10 @@ def main(argv: list[str] | None = None) -> int:
         sub.add_argument("period")
         # soha·google 은 원본 파일을 생략하면 직접 읽어 옵니다.
         sub.add_argument("source", type=Path, nargs="?" if name in ("soha", "google", "web") else None)
+        if name == "soha":
+            # 요청 메모가 기준일을 정했을 때만 씁니다(예: --previous 11/1). 없으면 말일 → 익월 1일 → 그 달 마지막 분석 순서.
+            sub.add_argument("--current", default="", metavar="날짜", help="당월 말 값으로 쓸 분석일 (예: 12/1, 2026-12-01)")
+            sub.add_argument("--previous", default="", metavar="날짜", help="전월 말 값으로 쓸 분석일 (예: 11/1)")
         if name == "web":
             # 원본 파일 대신 변형 질문을 주면 AI 서비스에 직접 물어 실제 답변 화면을 찍습니다.
             sub.add_argument("--ask", action="append", default=[], metavar="질문")
@@ -147,7 +151,8 @@ def main(argv: list[str] | None = None) -> int:
             domain = workspace.profile(args.client).get("domain", "")  # 비어 있으면 소하 계정의 사이트에서 알아냅니다.
             try:
                 folder = workspace.folder(args.client, args.period)
-                raw = soha_source.fetch(args.client, args.period, domain, folder)
+                days = [tables.parse_day(text, args.period) if text else None for text in (args.current, args.previous)]
+                raw = soha_source.fetch(args.client, args.period, domain, folder, *days)
             except (soha_source.SohaAccessError, notion_source_error()) as exc:
                 # 읽지 못한 이유를 소스로 남겨 편집본의 '확인이 필요한 항목'에 나오게 합니다.
                 path = workspace.save_source(args.client, args.period, "soha", {"warnings": [f"Soha: {exc}"]})

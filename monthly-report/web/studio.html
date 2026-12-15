@@ -86,6 +86,7 @@ function bindings(editing) {
     return [kind, /^\d+$/.test(count.trim()) ? Number(count) : titles.length, titles, note.trim()];
   }).filter(([, count, titles, note]) => count || titles.length || note);
   if (editing) result.report.editing = true;
+  result.report.hidden = hiddenRows().map(row => row[0]);
   // AI 웹 답변은 사람이 넣고 뺄 수 있어 지금 목록으로 다시 만듭니다. 쓰지 않는 이미지는 고객용에 넣지 않습니다.
   const web = webRows();
   result.report.webEvidence = web.map(row => ({ platform: row[0], question: row[1], observedOn: row[2], image: row[3], mentioned: row[4] === '1', citedUrl: row[5] || null }));
@@ -112,6 +113,7 @@ function inlineEditing(startY) {
   }, { passive: true });
   const style = document.createElement('style');
   style.textContent = '[data-prose]{min-height:1.5em;outline:1px dashed #a7bad8;outline-offset:2px;border-radius:3px;white-space:pre-wrap;cursor:text}[data-prose]:focus{outline:2px solid #2554a2}[data-prose]:empty::before{content:"눌러서 입력";color:#61728a;font-weight:400}#remarks:empty::before{content:"고객사에 따로 전할 내용이 있을 때만 적습니다. 비워 두면 고객용 리포트에 이 칸이 나오지 않습니다."}[data-prose^="up-count"]{display:inline-block;min-width:1.6em;text-align:center}[data-prose^="up-count"]:empty::before{content:"건수"}[data-prose^="up-titles"]{margin:8px 0;line-height:1.9}[data-prose^="up-titles"]:empty::before{content:"글 제목을 한 줄에 하나씩 적습니다(기획 전이면 비워 둠)"}[data-prose^="up-note"]:empty::before{content:"안내 문구(필요 없으면 비워 둠)"}[data-num]{outline:1px dashed #c9a25a;outline-offset:2px;border-radius:3px;cursor:text;min-width:1.2em;display:inline-block}[data-num]:focus{outline:2px solid #b7791f;background:#fff8e6}.edit-only{opacity:.85}@media print{[data-prose],[data-num]{outline:0!important}.edit-only,#remarks-panel:has(#remarks:empty){display:none!important}[data-prose]:empty::before{content:none}.plan-list article:has(h3:empty):has(p:empty){display:none}.upcoming-kind:has([data-prose^="up-count"]:empty):not(:has([data-prose^="up-titles"]:not(:empty))):not(:has([data-prose^="up-note"]:not(:empty))){display:none}}'
+    + '.box{position:relative}.box-x{position:absolute;top:-10px;right:-10px;width:24px;height:24px;padding:0;border:1px solid #c9ced6;border-radius:50%;background:#fff;color:#61728a;font:inherit;font-size:16px;line-height:1;cursor:pointer;z-index:3;box-shadow:0 1px 3px rgba(0,0,0,.12)}.box-x:hover,.box-x:focus-visible{color:#b42318;border-color:#b42318}@media print{.box-x{display:none!important}}'
     + '[data-prose^="sw-"][data-prose$="-title"]:empty::before{content:"작업 제목"}[data-prose^="sw-"][data-prose$="-state"]{min-width:3.2em;text-align:center}[data-prose^="sw-"][data-prose$="-state"]:empty::before{content:"상태"}[data-prose^="sw-"][data-prose$="-why"]:empty::before{content:"이 작업이 무엇인지 한 줄 설명(비워도 됩니다)"}[data-prose^="sw-"][data-prose$="-items"]{line-height:1.9;margin:8px 0}[data-prose^="sw-"][data-prose$="-items"]:empty::before{content:"이번 달 진행한 내용을 한 줄에 하나씩 적습니다. 비워 두면 이 카드는 고객용 리포트에 나오지 않습니다."}[data-prose^="sw-"][data-prose$="-docs"]{margin-top:6px}[data-prose^="sw-"][data-prose$="-docs"]:empty::before{content:"자료 이름 | https://주소 (한 줄에 하나, 없으면 비워 둠)"}.work:has([data-prose$="-items"]:empty){opacity:.72}';
   document.head.append(style);
   const nodes = new Map();
@@ -155,6 +157,26 @@ function inlineEditing(startY) {
     const node = nodes.get(event.data.field);
     if (node) node.innerText = event.data.text;
   });
+}
+
+// ── 뺀 칸: 본문 칸의 ×를 누르면 여기(data.hiddenBoxes, 한 줄에 "열쇠<탭>이름")에 적히고 고객용에서 빠집니다.
+function hiddenRows() {
+  return (data.hiddenBoxes ?? '').split(/\r?\n/).filter(line => line.trim()).map(line => line.split('\t')).filter(row => row[0]);
+}
+function setHidden(rows, message) {
+  history.push({ field: 'hiddenBoxes', before: data.hiddenBoxes ?? '', whole: true });
+  data.hiddenBoxes = rows.map(row => row.join('\t')).join('\n');
+  frame.srcdoc = reportHtml(true);
+  refreshSide();
+  notify(message);
+}
+function hiddenSection() {
+  const rows = hiddenRows();
+  if (!rows.length) return [];
+  return [el('h2', { textContent: '뺀 칸' }),
+    el('p', { textContent: '아래 칸은 고객용 리포트에 나오지 않습니다.' }),
+    el('ul', {}, ...rows.map(([key, label]) => el('li', {}, el('b', { textContent: label || key }), el('br'),
+      el('button', { textContent: '되살리기', onclick: () => setHidden(rows.filter(row => row[0] !== key), `‘${label || key}’ 칸을 되살렸습니다.`) }))))];
 }
 
 // ── 익월 발행 예정: 유형별 건수(upcomingPlan 둘째 열)·글 제목(upcoming)·안내 문구(upcomingPlan 셋째 열)
@@ -261,6 +283,7 @@ function fieldLabel(field) {
   if (plan) return `${PROSE[3][1]} ${Number(plan[1]) + 1}의 ${['제목', '실행 내용', '확인할 지표'][plan[2]]}`;
   if (field === 'remarks') return '특이사항';
   if (field === 'setupWork') return '작업 내역';
+  if (field === 'hiddenBoxes') return '칸 빼기';
   const sw = SW.exec(field);
   if (sw) return `작업 내역 ${Number(sw[1]) + 1}번 카드의 ${{ title: '제목', state: '상태', why: '설명', items: '내용', docs: '참고 자료' }[sw[2]]}`;
   const up = UP.exec(field);
@@ -364,6 +387,7 @@ function refreshSide() {
     ...(SETUP ? [el('h2', { textContent: '작업 내역 카드' }),
       el('p', { textContent: '카드의 제목·상태·설명·내용·참고 자료를 본문에서 바로 고칩니다. 내용을 비운 카드는 고객용에 나오지 않습니다.' }),
       el('button', { textContent: '빈 카드 추가', onclick: addSetupCard })] : []),
+    ...hiddenSection(),
     ...numberSection(),
     ...(SETUP ? [] : captureSection()),
     el('h2', { textContent: '사용 방법' }),
@@ -375,7 +399,7 @@ function refreshSide() {
 const NUMBER_FIELDS = Object.entries(P.editable?.fields ?? {});
 const COLUMN = P.editable?.columns ?? {};
 const tsv = field => (data[field] ?? '').split(/\r?\n/).filter(line => line.trim()).map(line => line.split('\t'));
-const tidy = value => String(Math.round(value * 100) / 100);
+const tidy = value => String(Math.round(value * 10) / 10);  // 리포트 수치는 소수 첫째 자리까지
 function overrideOf(field, label, column) { return work.overrides.find(item => item.field === field && item.label === label && item.column === column); }
 function checkNumber(field, label, column, text) {
   if (column === 3) return { value: text.replace(/[\r\n\t]+/g, ' ').trim() };
@@ -525,6 +549,7 @@ function helpSection() {
       ['요약·다음 달 계획 ', '파란 점선 칸을 눌러 바로 고칩니다.'],
       ['수치 ', '노란 점선 수치는 원본 화면과 다를 때만 고칩니다.'],
       ['특이사항 ', '고객사에 따로 전할 말이 있을 때만 적습니다. 비우면 고객용에 나오지 않습니다.'],
+      ['칸 빼기 ', '필요 없는 칸은 오른쪽 위 ×를 누르면 고객용에서 빠집니다. 왼쪽 ‘뺀 칸’에서 되살립니다.'],
     ]),
     group('2. 저장', [
       ['고객용 HTML 저장 ', '고객사에 보낼 파일입니다. 지금까지 고친 내용이 모두 들어갑니다.'],
@@ -544,6 +569,7 @@ function helpSection() {
       ['발행 예정 ', '유형별 건수, 글 목록(한 줄에 하나), 안내 문구를 고칠 수 있습니다.'],
       ['캡처 ', `위 ‘AI 웹 답변 캡처’에서 넣거나 뺍니다(최대 ${WEB_LIMIT}장).`],
       ['특이사항 ', '고객사에 따로 전할 말이 있을 때만 적습니다. 비우면 고객용에 나오지 않습니다.'],
+      ['칸 빼기 ', '필요 없는 칸은 오른쪽 위 ×를 누르면 고객용에서 빠집니다. 왼쪽 ‘뺀 칸’에서 되살립니다.'],
     ]),
     group('2. 저장', [
       ['고객용 HTML 저장 ', '고객사에 보낼 파일입니다. 지금까지 고친 내용이 모두 들어갑니다.'],
@@ -570,6 +596,13 @@ window.addEventListener('message', event => {
   if (event.source !== frame.contentWindow) return;
   const { kind, field, text } = event.data ?? {};
   if (kind === 'leadgen-scroll') { if (Number.isFinite(event.data.y)) scrollY = Math.max(0, event.data.y); return; }
+  if (kind === 'leadgen-hide') {
+    const { key, label } = event.data;
+    if (typeof key !== 'string' || !key || key.length > 200 || /[\t\r\n]/.test(key) || hiddenRows().some(row => row[0] === key)) return;
+    const name = typeof label === 'string' ? label.replace(/[\t\r\n]+/g, ' ').slice(0, 80) : key;
+    setHidden([...hiddenRows(), [key, name]], `‘${name}’ 칸을 뺐습니다. 왼쪽 ‘뺀 칸’에서 되살릴 수 있습니다.`);
+    return;
+  }
   if (kind === 'leadgen-number') {
     const { label, column } = event.data;
     if (!(field in (P.editable?.fields ?? {})) || typeof label !== 'string' || ![1, 2, 3].includes(column) || typeof text !== 'string' || text.length > 300) return;

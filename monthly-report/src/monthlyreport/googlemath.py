@@ -50,8 +50,9 @@ def _relative(previous: float, current: float, digits: int = 1) -> str:
     return f"{'+' if change >= 0 else '−'}{abs(change):.{digits}f}%"
 
 
-def _points(previous: float, current: float, digits: int = 2) -> str:
-    change = round((current - previous) * 100, digits)
+def _points(previous: float, current: float, digits: int = 1) -> str:
+    # 표에 보이는 값(소수 첫째 자리)끼리 뺍니다. 보이는 두 값과 증감이 어긋나지 않게 합니다.
+    change = round(round(current * 100, digits) - round(previous * 100, digits), digits)
     if not change:
         return "변동 없음"
     return f"{'+' if change > 0 else '−'}{abs(change):.{digits}f}%p"
@@ -81,13 +82,14 @@ def search_table(search: dict[str, Any], period: str) -> tuple[dict[str, str], l
         return [label, before, fmt(cur[key]), change(prev[key], cur[key]) if comparable else DASH]
 
     def position_change(before: float, after: float) -> str:
-        diff = round(after - before, 1)
-        return "변동 없음" if not diff else f"{'+' if diff > 0 else '−'}{abs(diff):.1f}"
+        # 순위는 숫자가 작아질수록 좋아진 것이라 부호 대신 말로 적습니다.
+        diff = round(round(after, 1) - round(before, 1), 1)
+        return "변동 없음" if not diff else f"{abs(diff):.1f} {'하락' if diff > 0 else '개선'}"
 
     rows = [
         row("검색 노출", "impressions", _count, _relative),
         row("검색 클릭", "clicks", _count, _relative),
-        row("클릭률", "ctr", lambda v: f"{v * 100:.2f}%", _points),
+        row("클릭률", "ctr", lambda v: f"{v * 100:.1f}%", _points),
         row("평균 게재 순위", "position", lambda v: f"{v:.1f}위", position_change),
     ]
     return {
@@ -118,7 +120,7 @@ def ga_tables(ga: dict[str, Any], period: str) -> tuple[dict[str, str], list[str
         after = cur["metrics"][name]
         before = prev["metrics"].get(name) if prev else None
         ratio = name in GA_RATIOS
-        show = (lambda v: f"{v * 100:.2f}%") if ratio else _count
+        show = (lambda v: f"{v * 100:.1f}%") if ratio else _count
         if before is None or not comparable:
             change = DASH
         elif ratio:
@@ -127,15 +129,15 @@ def ga_tables(ga: dict[str, Any], period: str) -> tuple[dict[str, str], list[str
             change = DASH
         else:
             diff = after - before
-            change = f"{'+' if diff >= 0 else '−'}{abs(round(diff)):,} ({_relative(before, after, 2)})"
+            change = f"{'+' if diff >= 0 else '−'}{abs(round(diff)):,} ({_relative(before, after)})"
         rows.append([name, "" if before is None else show(before), show(after), change])
 
     total = sum(channel["current"] for channel in ga.get("channels", []))
     channels = []
     for channel in sorted(ga.get("channels", []), key=lambda c: -c["current"]):
         before = channel.get("previous")
-        share = f"{channel['current'] / total * 100:.2f}%" if total else DASH
-        change = _relative(before, channel["current"], 2) if comparable and before else DASH
+        share = f"{channel['current'] / total * 100:.1f}%" if total else DASH
+        change = _relative(before, channel["current"]) if comparable and before else DASH
         channels.append([
             channel["name"], "" if before is None else _count(before), _count(channel["current"]), share, change,
         ])

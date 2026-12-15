@@ -58,7 +58,7 @@ def full_work() -> dict:
     """모든 영역이 채워진 가상 작업 파일. 수치는 문서의 11월 검수 사례를 따릅니다."""
     from monthlyreport import googlemath, sohamath, tables
 
-    soha = sohamath.compute(analysis("2026-10-26", cited=60, unanswered=2, analysis_id="oct"),
+    soha = sohamath.compute(analysis("2026-10-31", cited=60, unanswered=2, analysis_id="oct"),
                             analysis("2026-11-30", cited=94, analysis_id="nov"),
                             period="2026-11", domain="shesmedi.co.kr")
     search, _ = googlemath.search_table({
@@ -80,7 +80,7 @@ def full_work() -> dict:
     data = {
         "client": "쉬즈메디병원", "period": "2026-11",
         "achievement": "공식 블로그의 구글 검색 클릭이 2,169회에서 3,144회로 45.0% 늘었습니다.",
-        "improvement": "검색 노출은 늘었지만 클릭률은 2.23%에서 1.84%로 0.39%p 낮아졌습니다.",
+        "improvement": "검색 노출은 늘었지만 클릭률은 2.2%에서 1.8%로 0.4%p 낮아졌습니다.",
         "next": "노출이 늘고 클릭률이 낮아진 글부터 검색 결과에 보이는 제목을 점검하겠습니다.",
         "plans": "검색 결과 제목 점검\t제목과 설명을 고칩니다.\t같은 글의 클릭률",
         **soha.data, **search, **ga,

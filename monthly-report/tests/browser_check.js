@@ -82,7 +82,7 @@ const assert = require('assert');
   assert.strictEqual(await studio.locator('aside input:not(.capture input)').count(), 0);  // 수치용 왼쪽 입력칸은 없다(캡처 넣기 칸만 있다)
   assert.strictEqual(await cited().innerText(), '18.4%');
   await cited().click();
-  assert.strictEqual(await cited().innerText(), '18.36');                                   // 누르면 반올림 전 값
+  assert.strictEqual(await cited().innerText(), '18.4');                                   // 누르면 반올림 전 값
   await studio.keyboard.press('Control+A');
   await studio.keyboard.type('abc');
   await studio.keyboard.press('Enter');
@@ -96,7 +96,7 @@ const assert = require('assert');
   await studio.waitForTimeout(600);
   assert.match(await live().locator('#metrics').innerText(), /19\.1/);
   assert.doesNotMatch(await live().locator('#metrics').innerText(), /18\.4%/);            // 화면은 소수 첫째 자리까지
-  assert.match(await studio.locator('aside').innerText(), /18\.36 → 19\.1 \(사람이 수정\)/);
+  assert.match(await studio.locator('aside').innerText(), /18\.4 → 19\.1 \(사람이 수정\)/);
   assert.match(await live().locator('[data-prose="improvement"]').innerText(), /./);          // 문구 편집은 그대로
   // 그래프의 채널 수치도 본문에서 고친다
   assert.ok(await live().locator('#comparison [data-num]').count() > 0);
@@ -177,6 +177,34 @@ const assert = require('assert');
   await studio.waitForTimeout(600);
   assert.match(await live().locator('#metrics').innerText(), /18\.4%/);
   assert.doesNotMatch(await studio.locator('aside').innerText(), /사람이 수정/);
+
+  // 칸 빼기 — 칸마다 ×가 있고, 누르면 그 칸이 초안과 고객용에서 빠진다. 왼쪽 ‘뺀 칸’에서 되살린다
+  assert.strictEqual(await full.locator('.box-x').count(), 0);                               // 고객용에는 × 가 없다
+  assert.ok(await live().locator('.box-x').count() >= 15);
+  assert.strictEqual(await live().locator('.ga-panel').count(), 1);
+  const cardsBefore = await live().locator('#metrics .card').count();
+  await live().locator('.ga-panel > .box-x').click();
+  await studio.waitForTimeout(600);
+  assert.strictEqual(await live().locator('.ga-panel, .ga-chart').count(), 0);
+  await live().locator('#metrics .card .box-x').first().click();
+  await studio.waitForTimeout(600);
+  assert.strictEqual(await live().locator('#metrics .card').count(), cardsBefore - 1);       // 남은 카드가 자리를 메운다
+  assert.match(await studio.locator('aside').innerText(), /뺀 칸[\s\S]*홈페이지 유입 분석/);
+  const [trimmed] = await Promise.all([studio.waitForEvent('download'), studio.locator('button', { hasText: '고객용 HTML 저장' }).click()]);
+  await trimmed.saveAs(path.join(dir, 'trimmed-client.html'));
+  const trimmedPage = await open('trimmed-client.html');
+  assert.strictEqual(await trimmedPage.locator('.ga-panel, .ga-chart, .box-x').count(), 0);
+  assert.strictEqual(await trimmedPage.locator('#metrics .card').count(), cardsBefore - 1);
+  assert.ok(await trimmedPage.locator('#gsc').count() > 0);                                   // 다른 칸은 그대로
+  await trimmedPage.screenshot({ path: path.join(dir, 'trimmed-client.png'), fullPage: true });
+  await studio.screenshot({ path: path.join(dir, 'studio-boxes.png') });
+  while (await studio.locator('aside button', { hasText: '되살리기' }).count()) {
+    await studio.locator('aside button', { hasText: '되살리기' }).first().click();
+    await studio.waitForTimeout(600);
+  }
+  assert.strictEqual(await live().locator('.ga-panel').count(), 1);
+  assert.strictEqual(await live().locator('#metrics .card').count(), cardsBefore);
+  assert.strictEqual(await studio.locator('aside button', { hasText: '되살리기' }).count(), 0);
 
   // 콘텐츠 발행 전(세팅 월) 양식 — 고객용: 내용이 있는 카드만, 전월 비교 없이 출발선 수치
   const setupPage = await open('setup.html');

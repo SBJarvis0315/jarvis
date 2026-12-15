@@ -179,6 +179,25 @@ def month_range(period: str) -> tuple[date, date]:
     return date(year, month, 1), date.fromordinal(last)
 
 
+def parse_day(text: str, period: str) -> date:
+    """11/1, 11월 1일, 2026-11-01 → 날짜. 연도가 없으면 집계 월에 가장 가까운 해로 읽습니다."""
+    found = re.fullmatch(r"\s*(?:(\d{4})\s*[-./년]\s*)?(\d{1,2})\s*[-./월]\s*(\d{1,2})\s*일?\s*", text or "")
+    if not found:
+        raise ValueError(f"날짜를 읽을 수 없습니다: {text!r} (예: 11/1, 2026-11-01)")
+    month, day = int(found[2]), int(found[3])
+    _, end = month_range(period)
+    years = [int(found[1])] if found[1] else [end.year - 1, end.year, end.year + 1]
+    options = []
+    for year in years:
+        try:
+            options.append(date(year, month, day))
+        except ValueError:
+            continue
+    if not options:
+        raise ValueError(f"없는 날짜입니다: {text!r}")
+    return min(options, key=lambda item: abs((item - end).days))
+
+
 def output_name(client: str, period: str) -> str:
     """`YY.MM 고객사명 리포트` — 파일명과 문서 제목에 씁니다."""
     year, month = split_period(period)

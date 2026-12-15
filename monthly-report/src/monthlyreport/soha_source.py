@@ -18,6 +18,7 @@ import secrets
 import subprocess
 import time
 import urllib.parse
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -173,14 +174,36 @@ def _pages(session: Session, name: str, key: str, **arguments: Any) -> list[dict
     raise SohaAccessError(f"소하 목록이 끝나지 않습니다({name}).")
 
 
-def last_run(session: Session, period: str) -> dict[str, Any] | None:
-    """그 달 안에 끝난 분석 중 분석일이 가장 늦은 회차."""
+def pick_run(session: Session, period: str, wanted: date | None = None,
+             before: str = "") -> tuple[dict[str, Any] | None, str]:
+    """그 달의 '월말 값'으로 쓸 분석 회차와 고른 근거.
+
+    말일 분석 → 없으면 익월 1일 분석 → 그것도 없으면 그 달 안의 마지막 분석 순서로 고릅니다.
+    wanted 를 주면(요청 메모가 기준일을 정한 경우) 그날 분석만 씁니다.
+    before 는 당월 기준일입니다. 전월 값은 그보다 앞선 분석이어야 합니다.
+    """
+    def latest(runs: list[dict[str, Any]]) -> dict[str, Any] | None:
+        return max(runs, key=lambda run: (run["analysisDate"], str(run.get("finalizedAt") or ""))) if runs else None
+
+    def listed(first: date, last: date) -> list[dict[str, Any]]:
+        runs = _pages(session, "soha_list_analysis_runs", "offset", **{"from": first.isoformat(), "to": last.isoformat()})
+        return [run for run in runs if first.isoformat() <= str(run.get("analysisDate", "")) <= last.isoformat()
+                and (not before or str(run["analysisDate"]) < before)]
+
+    if wanted:
+        run = latest(listed(wanted, wanted))
+        if not run:
+            raise SohaAccessError(f"소하에 {wanted.isoformat()} 분석이 없습니다. 요청 메모에 적은 기준일을 확인해 주세요.")
+        return run, "manual"
     start, end = tables.month_range(period)
-    runs = _pages(session, "soha_list_analysis_runs", "offset", **{"from": start.isoformat(), "to": end.isoformat()})
-    inside = [run for run in runs if start.isoformat() <= str(run.get("analysisDate", "")) <= end.isoformat()]
-    if not inside:
-        return None
-    return max(inside, key=lambda run: (run["analysisDate"], str(run.get("finalizedAt") or "")))
+    following = end + timedelta(days=1)
+    runs = listed(start, following)
+    on = {day: latest([run for run in runs if run["analysisDate"] == day.isoformat()]) for day in (end, following)}
+    if on[end]:
+        return on[end], ""
+    if on[following]:
+        return on[following], "next_first"
+    return latest([run for run in runs if run["analysisDate"] <= end.isoformat()]), ""
 
 
 def read_analysis(session: Session, run: dict[str, Any], prompt_ids: list[str], site: dict[str, Any]) -> dict[str, Any]:
@@ -221,7 +244,8 @@ def read_analysis(session: Session, run: dict[str, Any], prompt_ids: list[str], 
         summary = {"answers": stats["totalQueries"], "cited": sources["selfCitationCount"],
                    "mentioned": stats.get("mentionCount")}
     return {
-        "analysis_id": run["runId"], "date": day, "site_id": site["id"], "domain": overview.get("siteDomain") or "",
+        "analysis_id": run["runId"], "date": day, "basis": str(run.get("basis") or ""),
+        "site_id": site["id"], "domain": overview.get("siteDomain") or "",
         "filters": "전체 프롬프트", "summary": summary, "sov": stats.get("sov"), "rank": stats.get("rank"),
         "competitors": [{"name": name, "visibility": round(count / answered * 100, 1), "own": own}
                         for name, (count, own) in brands.items() if name] if answered else [],
@@ -229,8 +253,12 @@ def read_analysis(session: Session, run: dict[str, Any], prompt_ids: list[str], 
     }
 
 
-def collect(session: Session, period: str, domain: str = "") -> dict[str, Any]:
-    """`workspace.convert('soha', …)` 에 그대로 넣는 원본. 당월 분석이 없으면 멈춥니다."""
+def collect(session: Session, period: str, domain: str = "",
+            current_day: date | None = None, previous_day: date | None = None) -> dict[str, Any]:
+    """`workspace.convert('soha', …)` 에 그대로 넣는 원본. 당월 분석이 없으면 멈춥니다.
+
+    current_day·previous_day 는 요청 메모가 기준일을 정했을 때만 넣습니다.
+    """
     listed = session.tool("soha_list_sites")
     # 도메인을 따로 정해 두지 않았으면 이 고객사 소하 계정에 고정된 사이트의 도메인이 공식 도메인입니다.
     sites = [site for site in listed.get("sites", []) if site.get("id") == listed.get("pinnedSiteId")]
@@ -238,10 +266,12 @@ def collect(session: Session, period: str, domain: str = "") -> dict[str, Any]:
     if len(sites) != 1 or not wanted or tables.bare_domain(str(sites[0].get("domain", ""))) != wanted:
         raise SohaAccessError(f"소하 연결이 {wanted or '이 고객사'} 사이트 하나로 고정돼 있지 않습니다.")
     site = sites[0]
-    current = last_run(session, period)
+    current, basis = pick_run(session, period, current_day)
     if not current:
-        raise SohaAccessError(f"소하에 {period} 안에 끝난 분석이 없습니다. 다른 달의 값은 쓰지 않습니다.")
-    previous = last_run(session, tables.shift(period, -1))
+        raise SohaAccessError(f"소하에 {period} 말일·익월 1일·그 달 안에 끝난 분석이 없습니다. 다른 달의 값은 쓰지 않습니다.")
+    current = {**current, "basis": basis}
+    previous, basis = pick_run(session, tables.shift(period, -1), previous_day, before=str(current["analysisDate"]))
+    previous = {**previous, "basis": basis} if previous else None
     # 지금 지운 질문도 그달에는 측정했을 수 있어 관리 목록과 최신 결과 목록을 합칩니다.
     ids = [str(item["id"]) for item in _pages(session, "soha_list_managed_prompts", "offset")]
     ids += [str(item["id"]) for item in _pages(session, "soha_list_prompts", "page") if str(item["id"]) not in ids]
@@ -276,7 +306,7 @@ def capture(user: str, password: str, raw: dict[str, Any], folder: Path) -> tupl
     current = raw["current"]
     jobs = candidates(current)
     if not jobs:
-        return [], ["Soha 노출 사례: 이번 달 분석에 브랜드 언급·자사 인용 답변이 없어 캡처할 화면이 없습니다."]
+        return [], ["Soha AI 노출 사례: 이번 달 분석에 브랜드 언급·자사 인용 답변이 없어 캡처할 화면이 없습니다."]
     folder.mkdir(parents=True, exist_ok=True)
     for index, job in enumerate(jobs, 1):
         job["file"] = str(folder / f"soha-capture-{index}.jpg")
@@ -286,7 +316,7 @@ def capture(user: str, password: str, raw: dict[str, Any], folder: Path) -> tupl
     try:
         run = subprocess.run(["node", str(CAPTURE_SCRIPT)], env=env, capture_output=True, text=True, timeout=420)
     except subprocess.TimeoutExpired:
-        return [], ["Soha 노출 사례: 답변 화면 캡처가 제한 시간 안에 끝나지 않았습니다."]
+        return [], ["Soha AI 노출 사례: 답변 화면 캡처가 제한 시간 안에 끝나지 않았습니다."]
     shots: dict[str, dict[str, Any]] = {}
     problems: list[str] = []
     for line in run.stdout.splitlines():
@@ -308,16 +338,17 @@ def capture(user: str, password: str, raw: dict[str, Any], folder: Path) -> tupl
     if evidence:
         return evidence, []
     reason = problems[0] if problems else "화면을 열지 못했습니다."
-    return [], [f"Soha 노출 사례: 답변 화면을 캡처하지 못했습니다({reason}). "
+    return [], [f"Soha AI 노출 사례: 답변 화면을 캡처하지 못했습니다({reason}). "
                 "필수 영역이니 '다시 생성'하거나 캡처를 직접 넣어 주세요."]
 
 
-def fetch(client: str, period: str, domain: str = "", folder: Path | None = None) -> dict[str, Any]:
+def fetch(client: str, period: str, domain: str = "", folder: Path | None = None,
+          current_day: date | None = None, previous_day: date | None = None) -> dict[str, Any]:
     """노션에서 계정 행을 찾아 로그인하고 두 달치를 읽어 옵니다. folder 를 주면 답변 화면 캡처도 함께 찍습니다."""
     notion = notion_source.client()
     _, page = notion_source.find_project(notion, client)
     user, password = account(notion, page)
-    raw = collect(login(user, password, domain), period, domain)
+    raw = collect(login(user, password, domain), period, domain, current_day, previous_day)
     if folder is not None:
         raw["evidence"], raw["evidence_warnings"] = capture(user, password, raw, folder)
     return raw
