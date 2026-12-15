@@ -186,8 +186,6 @@ def _adjust(analysis: dict[str, Any], custom: dict[str, Any], notes: list[str]) 
     day = str(analysis.get("date"))
     excluded = [item for item in (custom.get("mixups") or {}).get("excluded", []) if item.get("date") == day]
     pinned = ((custom.get("competitor_groups") or {}).get("pinned_counts") or {}).get(day) or {}
-    if not excluded and not pinned:
-        return analysis
     analysis = copy.deepcopy(analysis)
     brands = analysis.get("competitors") or []
     answered = sum(bool(answer.get("answered")) for prompt in analysis.get("prompts", []) for answer in prompt["answers"])
@@ -417,7 +415,8 @@ def compute(
     if competitors and not ordered[0].get("own"):
         result.warnings.append("Soha 경쟁사 비교: 고객사 행을 찾지 못해 비교 그래프를 뺐습니다.")
         competitors = []
-    if set(prev_comp) and {c["name"] for c in current.get("competitors", [])} != set(prev_comp):
+    # 그룹으로 나눠 보는 고객사는 그룹에 든 곳만 쓰고, 전월 값이 없으면 위에서 따로 알립니다.
+    if not groups and set(prev_comp) and {c["name"] for c in current.get("competitors", [])} != set(prev_comp):
         result.warnings.append("Soha 경쟁사 비교: 전월과 당월의 비교 브랜드 목록이 다릅니다.")
 
     result.data["metrics"] = tables.serialize(metrics)
