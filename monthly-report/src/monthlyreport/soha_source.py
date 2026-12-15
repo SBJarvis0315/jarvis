@@ -11,11 +11,14 @@
 from __future__ import annotations
 
 import base64
+import csv
 import hashlib
 import json
 import os
+import re
 import secrets
 import subprocess
+import tempfile
 import time
 import urllib.parse
 from datetime import date, timedelta
@@ -26,11 +29,14 @@ import requests
 
 from . import notion_source, tables
 
+csv.field_size_limit(1 << 30)  # 답변 원문 한 칸이 기본 한도를 넘습니다.
+
 BASE = "https://www.soha-ai.com"
 FEATURES = "account,insights,sites,prompts,analysis"
 REDIRECT = "http://127.0.0.1:53682/callback"
 LOGIN_SCRIPT = Path(__file__).resolve().parents[2] / "tools" / "soha_login.js"
 CAPTURE_SCRIPT = Path(__file__).resolve().parents[2] / "tools" / "soha_capture.js"
+EXPORT_SCRIPT = Path(__file__).resolve().parents[2] / "tools" / "soha_export.js"
 CHANNELS = {
     "chatgpt": "ChatGPT", "claude": "Claude", "perplexity": "Perplexity", "gemini": "Gemini",
     "naver-ai-briefing": "Naver AI 브리핑", "naver-ai-tab": "Naver AI 탭",
@@ -247,7 +253,7 @@ def read_analysis(session: Session, run: dict[str, Any], prompt_ids: list[str], 
         "analysis_id": run["runId"], "date": day, "basis": str(run.get("basis") or ""),
         "site_id": site["id"], "domain": overview.get("siteDomain") or "",
         "filters": "전체 프롬프트", "summary": summary, "sov": stats.get("sov"), "rank": stats.get("rank"),
-        "competitors": [{"name": name, "visibility": round(count / answered * 100, 1), "own": own}
+        "competitors": [{"name": name, "visibility": round(count / answered * 100, 1), "count": count, "own": own}
                         for name, (count, own) in brands.items() if name] if answered else [],
         "prompts": prompts,
     }
@@ -342,13 +348,58 @@ def capture(user: str, password: str, raw: dict[str, Any], folder: Path) -> tupl
                 "필수 영역이니 '다시 생성'하거나 캡처를 직접 넣어 주세요."]
 
 
+def mixups(user: str, password: str, raw: dict[str, Any], signals: dict[str, Any]) -> tuple[list[dict[str, str]], str]:
+    """브랜드가 언급된 답변 중 다른 곳과 섞였을 수 있는 답변(혼입 의심). 원문은 소하 프롬프트 CSV 로만 읽을 수 있습니다.
+
+    signals: {"text": 본문 정규식, "sources": 인용 출처 정규식}. 돌려주는 값은 (의심 답변 목록, 확인하지 못한 사유).
+    판정은 하지 않습니다. 사람이 원문을 읽고 정합니다.
+    """
+    text_sign = re.compile(signals["text"]) if signals.get("text") else None
+    source_sign = re.compile(signals["sources"]) if signals.get("sources") else None
+    runs = {a["date"]: a["analysis_id"] for a in (raw.get("previous"), raw.get("current")) if a}
+    if not runs or not (text_sign or source_sign):
+        return [], ""
+    with tempfile.TemporaryDirectory() as folder:
+        env = dict(os.environ, SOHA_ID=user, SOHA_PW=password, SITE=str(raw["current"]["site_id"]),
+                   RUNS=json.dumps(runs), OUT=folder)
+        try:
+            run = subprocess.run(["node", str(EXPORT_SCRIPT)], env=env, capture_output=True, text=True, timeout=300)
+        except subprocess.TimeoutExpired:
+            return [], "답변 원문을 제한 시간 안에 내려받지 못했습니다."
+        stop = next((line[5:].strip() for line in run.stdout.splitlines() if line.startswith("STOP ")), "")
+        if stop or run.returncode:
+            return [], stop or "답변 원문을 내려받지 못했습니다."
+        found = []
+        for day in runs:
+            path = Path(folder) / f"{day}.csv"
+            if not path.exists():
+                return [], f"{day} 답변 원문을 내려받지 못했습니다."
+            with path.open(encoding="utf-8-sig", newline="") as handle:
+                rows = list(csv.DictReader(handle))
+            if not rows or not {"분석 날짜", "분석 모델", "프롬프트 내용", "언급 여부", "응답 텍스트"} <= set(rows[0]):
+                return [], "소하 프롬프트 CSV 의 형식이 달라져 답변 원문을 읽지 못했습니다."
+            for row in rows:
+                if row["분석 날짜"] != day or row["언급 여부"] != "true":
+                    continue
+                body = re.sub(r"\s+", "", row["응답 텍스트"] or "")
+                if (text_sign and text_sign.search(body)) or (source_sign and source_sign.search(row.get("인용 출처") or "")):
+                    found.append({"date": day, "channel": row["분석 모델"], "question": row["프롬프트 내용"]})
+    return found, ""
+
+
 def fetch(client: str, period: str, domain: str = "", folder: Path | None = None,
-          current_day: date | None = None, previous_day: date | None = None) -> dict[str, Any]:
-    """노션에서 계정 행을 찾아 로그인하고 두 달치를 읽어 옵니다. folder 를 주면 답변 화면 캡처도 함께 찍습니다."""
+          current_day: date | None = None, previous_day: date | None = None,
+          signals: dict[str, Any] | None = None) -> dict[str, Any]:
+    """노션에서 계정 행을 찾아 로그인하고 두 달치를 읽어 옵니다. folder 를 주면 답변 화면 캡처도 함께 찍습니다.
+
+    signals 는 고객사 설정(clients.json 의 mixups)이 있을 때만 줍니다. 혼입 의심 답변을 찾아 mixups 에 담습니다.
+    """
     notion = notion_source.client()
     _, page = notion_source.find_project(notion, client)
     user, password = account(notion, page)
     raw = collect(login(user, password, domain), period, domain, current_day, previous_day)
     if folder is not None:
         raw["evidence"], raw["evidence_warnings"] = capture(user, password, raw, folder)
+    if signals:
+        raw["mixups"], raw["mixups_error"] = mixups(user, password, raw, signals)
     return raw

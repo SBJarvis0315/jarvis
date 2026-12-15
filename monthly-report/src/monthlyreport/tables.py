@@ -23,6 +23,7 @@ COLUMNS: dict[str, tuple[int, int]] = {
     "channels": (3, 3),
     "categories": (3, 3),
     "competitors": (3, 3),
+    "competitorGroups": (2, 2),
     "search": (4, 4),
     "ga": (4, 4),
     "gaChannels": (5, 5),
@@ -44,6 +45,8 @@ NOTE_FIELDS = ("searchNote", "gaNote")
 INTERNAL_FIELDS = ("searchSource", "gaSource", "sohaSource", "industry")
 
 SOHA_FIELDS = ("metrics", "prompts", "channels", "categories", "competitors", "soha")
+#: 지표 이름 뒤에 비교 그룹을 붙일 때의 구분 기호(예: "브랜드 점유율 · 모니터링 그룹")
+GROUP_MARK = " · "
 METRIC_NAMES = ("질문 커버리지율", "브랜드 점유율", "브랜드 언급률", "우리 사이트 인용률", "브랜드 순위")
 CITATION_KPI = "우리 사이트 인용률"
 CONTENT_TYPES = ("롱폼", "숏폼", "네이버")

@@ -152,7 +152,8 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 folder = workspace.folder(args.client, args.period)
                 days = [tables.parse_day(text, args.period) if text else None for text in (args.current, args.previous)]
-                raw = soha_source.fetch(args.client, args.period, domain, folder, *days)
+                signals = workspace.profile(args.client).get("mixups")  # 혼입 확인이 필요한 고객사만
+                raw = soha_source.fetch(args.client, args.period, domain, folder, *days, signals=signals)
             except (soha_source.SohaAccessError, notion_source_error()) as exc:
                 # 읽지 못한 이유를 소스로 남겨 편집본의 '확인이 필요한 항목'에 나오게 합니다.
                 path = workspace.save_source(args.client, args.period, "soha", {"warnings": [f"Soha: {exc}"]})

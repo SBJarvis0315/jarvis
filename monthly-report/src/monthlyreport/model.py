@@ -17,8 +17,10 @@ SETUP_TITLES = ("이번 달 완료한 작업", "진행 중인 작업", "다음 �
 HOSPITAL = re.compile(r"병원|의원|클리닉|치과|한의원|외과|내과|안과|피부과")
 
 
-def terms(client: str, industry: str = "") -> dict[str, Any]:
-    """업종에 맞는 표현. 병원이 아닌 고객사에 '병원·환자·내원'이 남지 않게 합니다."""
+def terms(client: str, industry: str = "", grouped: bool = False) -> dict[str, Any]:
+    """업종에 맞는 표현. 병원이 아닌 고객사에 '병원·환자·내원'이 남지 않게 합니다.
+
+    grouped: 경쟁 비교를 그룹으로 나눠 보는 고객사."""
     kind = industry.strip() or ("병원" if HOSPITAL.search(client) else "")
     if kind in ("병원", "의원", "의료"):
         name, content, competitors = "병원명", "병원 콘텐츠", "경쟁 병원별 브랜드 언급률"
@@ -32,6 +34,11 @@ def terms(client: str, industry: str = "") -> dict[str, Any]:
         mention = "전체 AI 답변 중 우리 브랜드 이름이 등장한 답변의 비율입니다."
         citation = "전체 AI 답변 중 자사 웹사이트를 출처로 인용한 답변의 비율입니다."
         rank = "추적 중인 브랜드를 브랜드 언급률 기준으로 비교한 순위입니다."
+    if grouped:
+        many = "병원" if name == "병원명" else "브랜드"
+        share = (f"비교 그룹에 든 {many}들의 전체 언급 중 우리 {many}이 차지한 비율입니다. "
+                 "그룹마다 기준이 달라 서로 비교하지 않습니다.")
+        rank = f"비교 그룹 안에서 {many}을 브랜드 언급 수 기준으로 비교한 순위입니다."
     return {
         "comparisonNote": f"{name}이 언급되거나 {content}가 인용된 응답 비율",
         "newQuestionsNote": f"전월에 노출되지 않았던 질문에서 {name}이 언급되거나 {content}가 인용됐습니다.",
@@ -71,7 +78,7 @@ def build(data: dict[str, str]) -> dict[str, Any]:
     metrics = []
     for row in rows["metrics"]:
         label, before, after = row[0], tables.number(row[1]), tables.number(row[2])
-        rank = label == "브랜드 순위"
+        rank = label.split(tables.GROUP_MARK)[0] == "브랜드 순위"
         if rank:
             before, after = (None if before is None else int(before)), int(after)
         note = row[3] if len(row) > 3 and row[3] else ""
@@ -116,11 +123,14 @@ def build(data: dict[str, str]) -> dict[str, Any]:
         "newQuestions": [[topic, questions] for topic, questions in newly.items()],
         "channels": pairs("channels"), "categories": pairs("categories"),
         "competitors": pairs("competitors", percent=True),
+        # 경쟁 비교를 그룹으로 나눠 보는 고객사만: [그룹 이름, [구성]] 과 안내 문구
+        "competitorGroups": [[row[0], row[1].split("|")] for row in rows["competitorGroups"]],
+        "competitorNote": data.get("competitorNote", "").strip(),
         **evidence,
         "search": {"rows": rows["search"], "note": data.get("searchNote", "").strip()} if rows["search"] else None,
         "analytics": ({"rows": rows["ga"], "channels": rows["gaChannels"], "note": data.get("gaNote", "").strip()}
                       if rows["ga"] or rows["gaChannels"] else None),
-        "terms": terms(data["client"], data.get("industry", "")),
+        "terms": terms(data["client"], data.get("industry", ""), grouped=bool(rows["competitorGroups"])),
         # 기획 매니저가 초안에서 ×로 뺀 칸의 열쇠
         "hidden": [row[0] for row in tables.parse("hiddenBoxes", data.get("hiddenBoxes", "")) if row and row[0]],
         # 콘텐츠 발행 전 양식일 때만: 착수일, 작업 내역 카드, 기획·제작 현황, 지금 노출되고 있는 질문
