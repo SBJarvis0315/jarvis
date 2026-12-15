@@ -109,11 +109,17 @@ def convert(kind: str, raw: dict[str, Any], client: str, period: str, base: Path
     assets: dict[str, str] = {}
     warnings: list[str] = []
     if kind == "prose":
+        # 비율은 리포트의 다른 칸과 같이 소수 첫째 자리까지 적습니다(28% → 28.0%).
         for name in tables.PROSE_FIELDS:
-            data[name] = tables.clean_cell(raw.get(name, ""))
+            data[name] = tables.percent_text(tables.clean_cell(raw.get(name, "")))
         if raw.get("setupWork"):  # 콘텐츠 발행 전 양식의 작업 내역 카드(초안)
-            data["setupWork"] = json.dumps(tables.setup_cards(json.dumps(raw["setupWork"])), ensure_ascii=False)
-        data["plans"] = tables.serialize([list(row)[:3] for row in raw.get("plans", [])])
+            cards = tables.setup_cards(json.dumps(raw["setupWork"]))
+            for card in cards:  # 참고 자료 주소(docs)는 건드리지 않습니다.
+                card["why"] = tables.percent_text(str(card.get("why", "")))
+                card["items"] = [tables.percent_text(str(line)) for line in card.get("items", [])]
+            data["setupWork"] = json.dumps(cards, ensure_ascii=False)
+        data["plans"] = tables.serialize([[tables.percent_text(str(cell)) for cell in list(row)[:3]]
+                                          for row in raw.get("plans", [])])
         # 담당자가 고친 문구라도 이번 요청이 고쳐 달라고 한 칸은 새 문안으로 바꿉니다.
         forced = [name for name in raw.get("force", []) if name in (*tables.PROSE_FIELDS, "plans", "setupWork")]
         return {"data": data, "assets": {}, "warnings": [], "force": forced}
