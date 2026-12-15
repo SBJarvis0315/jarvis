@@ -181,13 +181,30 @@ def citation_counts(analysis: dict[str, Any]) -> tuple[tuple[int, int] | None, s
     return None, "인용 답변 수와 실제 답변 수를 읽지 못했습니다."
 
 
-def _adjust(analysis: dict[str, Any], custom: dict[str, Any], notes: list[str]) -> dict[str, Any]:
-    """고객사 설정을 한 분석에 적용한 사본. 원본(raw)은 바꾸지 않습니다."""
+def _share(brands: list[dict[str, Any]]) -> tuple[float, int] | None:
+    """브랜드별 언급 수로 다시 센 (점유율, 순위). 언급 수를 모두 읽지 못했으면 None."""
+    own = next((brand for brand in brands if brand.get("own")), None)
+    if own is None or any(not isinstance(brand.get("count"), int) for brand in brands):
+        return None
+    total = sum(brand["count"] for brand in brands)
+    if total <= 0:
+        return None
+    return (float(_one(Fraction(own["count"] * 100, total))),
+            1 + sum(brand["count"] > own["count"] for brand in brands))
+
+
+def _adjust(analysis: dict[str, Any], custom: dict[str, Any], notes: list[str], grouped: bool) -> dict[str, Any]:
+    """고객사 설정을 한 분석에 적용한 사본. 원본(raw)은 바꾸지 않습니다.
+
+    grouped 는 이 리포트가 경쟁 비교를 그룹으로 나눠 보는 달인지. 등록 전 측정의 소급 집계값은 그룹 계산에만 씁니다.
+    """
     day = str(analysis.get("date"))
     excluded = [item for item in (custom.get("mixups") or {}).get("excluded", []) if item.get("date") == day]
-    pinned = ((custom.get("competitor_groups") or {}).get("pinned_counts") or {}).get(day) or {}
+    pinned = ((custom.get("competitor_groups") or {}).get("pinned_counts") or {}).get(day) or {} if grouped else {}
     analysis = copy.deepcopy(analysis)
     brands = analysis.get("competitors") or []
+    stated = _share(brands)  # Soha 가 준 점유율·순위가 언급 수와 같은 기준인지 보려고, 빼기 전에 한 번 셉니다.
+    removed = 0
     answered = sum(bool(answer.get("answered")) for prompt in analysis.get("prompts", []) for answer in prompt["answers"])
     for item in excluded:
         hit = next((answer for prompt in analysis.get("prompts", []) if prompt.get("text") == item.get("question")
@@ -201,8 +218,17 @@ def _adjust(analysis: dict[str, Any], custom: dict[str, Any], notes: list[str]) 
         for brand in brands:
             if brand.get("own") and isinstance(brand.get("count"), int):
                 brand["count"] -= 1
+        removed += 1
         notes.append(f"Soha AI 혼입 제외: {where}은 다른 곳과 섞인 답변으로 확인되어 브랜드 언급에서 뺐습니다"
                      "(인용 집계에는 포함).")
+    if removed and analysis.get("sov") is not None:
+        # 언급에서 뺀 답변은 점유율·순위에서도 뺍니다. Soha 값이 언급 수로 센 값과 같을 때만 다시 세고, 아니면 그대로 둡니다.
+        after = _share(brands)
+        if stated and after and stated[0] == float(_one(analysis["sov"])) and stated[1] == analysis.get("rank"):
+            analysis["sov"], analysis["rank"] = after
+        else:
+            notes.append(f"Soha AI 브랜드 점유율: {day} 값은 혼입으로 뺀 답변 {removed}건이 든 Soha 값 그대로입니다"
+                         "(브랜드별 언급 수로 다시 셀 수 없었습니다).")
     if pinned:
         by_name = {brand["name"]: brand for brand in brands}
         for name, count in pinned.items():
@@ -292,8 +318,10 @@ def compute(
 
     # 고객사별 설정(clients.json): 확인된 혼입 답변 제외, 등록 전 측정의 소급 집계값.
     custom = custom or {}
-    current = _adjust(current, custom, result.warnings)
-    previous = _adjust(previous, custom, result.warnings) if previous else None
+    setting = custom.get("competitor_groups") or {}
+    grouped = bool(setting.get("groups")) and period >= str(setting.get("from") or "")
+    current = _adjust(current, custom, result.warnings, grouped)
+    previous = _adjust(previous, custom, result.warnings, grouped) if previous else None
 
     cur_pairs = _dedupe(current)
     prev_pairs = _dedupe(previous) if previous else []
