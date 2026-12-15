@@ -114,6 +114,9 @@ document.querySelectorAll('[data-mode]').forEach(button => {
   });
 });
 const answerDialog = $('answer-dialog');
+// 닫기는 폼 제출이 아니라 직접 닫습니다(초안 화면의 미리보기 틀에서는 폼 제출이 막혀 있습니다). 바깥 어두운 곳을 눌러도 닫힙니다.
+$('answer-close').addEventListener('click', () => answerDialog.close());
+answerDialog.addEventListener('click', event => { if (event.target === answerDialog) answerDialog.close(); });
 function showCapture(title, source, description) {
   put('answer-title', title);
   $('answer-image').src = source;
@@ -138,7 +141,9 @@ const webEvidence = (report.webEvidence ?? []).filter(item =>
 );
 const webSlides = webEvidence;
 const sohaNote = '더 많은 답변은 <a href="https://www.soha-ai.com/login" target="_blank" rel="noopener noreferrer">Soha AI</a>에서 확인할 수 있습니다.';
-const webNote = 'AI 서비스에서 직접 확인한 답변 중 일부를 캡처했습니다.';
+// 인용 캡처가 있으면 출처 표시(칩)에서 실제 링크를 확인하는 방법을 덧붙입니다.
+const webNote = 'AI 서비스에서 직접 확인한 답변 중 일부를 캡처했습니다.'
+  + (webSlides.some(item => item.citedUrl) ? ' (자사 콘텐츠 인용의 경우, AI 답변의 출처 칩에 마우스를 올리면 실제 링크를 확인할 수 있습니다.)' : '');
 const galleries = [
   ['Soha AI 노출 사례', sohaNote, report.sohaEvidence ?? [], 3, 'soha-evidence'],
   ['AI 웹 답변', webNote, webSlides, 10, 'web-evidence'],

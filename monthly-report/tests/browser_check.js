@@ -37,6 +37,25 @@ const assert = require('assert');
   assert.strictEqual(await full.locator('details, [title]').count(), 0);   // 접기·마우스 올리기 없음
   assert.strictEqual(await full.locator('text=캡처 영역').count(), 0);
 
+  // 캡처 크게 보기: 닫기 버튼과 바깥(어두운 곳)을 눌러 닫힌다
+  const zoom = async (page, root) => {
+    const open_ = () => root().locator('#answer-dialog').evaluate(node => node.open);
+    await root().locator('.evidence-image:visible').first().click();
+    assert.strictEqual(await open_(), true);
+    await root().locator('#answer-close').click();
+    assert.strictEqual(await open_(), false);
+    await root().locator('.evidence-image:visible').first().click();
+    assert.strictEqual(await open_(), true);
+    await root().locator('#answer-dialog').evaluate(node => node.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    assert.strictEqual(await open_(), false);
+  };
+  await zoom(full, () => full);
+  // AI 웹 답변 안내: 인용 캡처가 있을 때만 출처 칩에서 실제 링크를 확인하는 방법을 덧붙인다
+  const webNote = page => page.locator('.evidence-panel[aria-label="AI 웹 답변"] .note').innerText();
+  assert.match(await webNote(full), /일부를 캡처했습니다\. \(자사 콘텐츠 인용의 경우, AI 답변의 출처 칩에 마우스를 올리면 실제 링크를 확인할 수 있습니다\.\)$/);
+  const nocite = await open('nocite.html');
+  assert.strictEqual((await webNote(nocite)).trim(), 'AI 서비스에서 직접 확인한 답변 중 일부를 캡처했습니다.');
+
   // 네이버 발행 글과 익월 발행 예정(고정 건수·안내 문구)
   assert.match(await full.locator('#content-lists').innerText(), /네이버 1건[\s\S]*블로그탭 3위/);
   const upcomingText = await full.locator('#upcoming-lists').innerText();
@@ -78,6 +97,7 @@ const assert = require('assert');
   // 수치 고치기 — 잠금 없이 본문의 수치를 눌러 바로 고치면 화면·기록·고객용 HTML 에 반영된다
   const fs = require('fs');
   const live = () => studio.frames().find(item => item !== studio.mainFrame());
+  await zoom(studio, live);   // 초안 화면(미리보기 틀 안)에서도 캡처 닫기가 된다
   const cited = () => live().locator('#metrics [data-num][data-label="우리 사이트 인용률"][data-column="2"]');
   assert.strictEqual(await studio.locator('aside input:not(.capture input)').count(), 0);  // 수치용 왼쪽 입력칸은 없다(캡처 넣기 칸만 있다)
   assert.strictEqual(await cited().innerText(), '18.4%');
