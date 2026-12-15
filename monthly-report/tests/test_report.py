@@ -159,6 +159,37 @@ def test_competitor_groups_only_for_the_configured_client_and_months():
     assert "competitorGroups" not in fallen.data and any("튼튼병원" in item for item in fallen.warnings)
 
 
+def test_confirmed_mixup_leaves_share_too_in_the_basic_format():
+    """참포도나무병원 10월(기본 양식, 당월 기준일 11/1): 혼입 1건을 빼면 언급 22건, 점유율 22/132 = 16.7%."""
+    custom = workspace.profile("참포도나무병원")
+    registered = {**CHAMP_1101, "척병원": 0}  # 그때 Soha 에 등록돼 있던 10곳
+
+    def month(day: str, sov: float) -> dict:
+        out = analysis(day, cited=60)
+        out["competitors"] = [{"name": name, "count": count, "visibility": 0.0, "own": name == "참포도나무병원"}
+                              for name, count in registered.items()]
+        out.update(sov=sov, rank=2)
+        return out
+
+    current = month("2026-11-01", 17.3)  # Soha 화면 값: 23/133
+    current["prompts"][0]["text"] = custom["mixups"]["excluded"][0]["question"]
+    current["prompts"][0]["answers"][0].update(channel="Gemini", mentioned=True)
+    result = sohamath.compute(month("2026-09-30", 17.3), current, period="2026-10", domain="shesmedi.co.kr",
+                              custom=custom)
+    rows = {row[0]: row[1:] for row in tables.parse("metrics", result.data["metrics"])}
+    assert rows["브랜드 점유율"][:2] == ["17.3", "16.7"] and rows["브랜드 순위"][:2] == ["2", "2"]
+    assert current["sov"] == 17.3  # 원본은 그대로
+    # 그룹으로 보기 전 달에는 등록 전 측정의 소급 집계값을 쓰지 않습니다(안내도 없음).
+    assert not any("고정값" in item or "목록이 다릅니다" in item for item in result.warnings)
+    assert "competitorGroups" not in result.data
+    # Soha 점유율이 언급 수로 센 값과 다른 기준이면 다시 세지 않고 그대로 두며 사유를 남깁니다.
+    odd = copy.deepcopy(current)
+    odd["sov"] = 30.0
+    kept = sohamath.compute(month("2026-09-30", 17.3), odd, period="2026-10", domain="shesmedi.co.kr", custom=custom)
+    rows = {row[0]: row[1:] for row in tables.parse("metrics", kept.data["metrics"])}
+    assert rows["브랜드 점유율"][1] == "30" and any("Soha 값 그대로" in item for item in kept.warnings)
+
+
 def test_mixup_suspects_are_left_for_a_person_to_judge():
     settings = workspace.profile("참포도나무병원")
     known = settings["mixups"]["excluded"][0]
