@@ -24,7 +24,8 @@ def test_reports_in_a_real_browser(full_work, setup_work, tmp_path):
     (tmp_path / "setup.html").write_text(render.client_html(setup_work), encoding="utf-8")
     (tmp_path / "setup-studio.html").write_text(render.studio_html(setup_work), encoding="utf-8")
     # 네이버를 발행하는 고객사: 발행 글이 있고, 다음 달 네이버는 기획 전이라 고정 건수와 안내 문구만 있습니다.
-    full_work["data"]["published"] += "\n네이버\t네이버 글\thttps://blog.naver.com/example/1\t블로그탭 3위"
+    long_title = "제목이 아주 긴 네이버 글은 순위 칸을 밀어내지 않고 제목 쪽에서 줄을 바꿉니다 허리디스크 비수술 치료"
+    full_work["data"]["published"] += f"\n네이버\t{long_title}\thttps://blog.naver.com/example/1\t통합검색 1페이지"
     full_work["data"]["upcomingPlan"] = f"롱폼\t8\t나머지 7건은 {tables.UNPLANNED_NOTE}\n네이버\t4\t{tables.NAVER_UNPLANNED_NOTE}"
     # 딱 떨어지는 비율(경쟁 병원 5%)도 화면에는 5.0% 로 나와야 합니다.
     rivals = tables.parse("competitors", full_work["data"]["competitors"])
@@ -33,11 +34,6 @@ def test_reports_in_a_real_browser(full_work, setup_work, tmp_path):
     assert validate.validate(full_work).status != "FAIL"
     (tmp_path / "full.html").write_text(render.client_html(full_work), encoding="utf-8")
     (tmp_path / "studio.html").write_text(render.studio_html(full_work), encoding="utf-8")
-
-    # 인용 캡처가 없는 리포트(언급만) — AI 웹 답변 안내에 출처 칩 설명이 붙지 않습니다.
-    nocite = copy.deepcopy(full_work)
-    nocite["data"]["web"] = tables.serialize([[*row[:5], ""] for row in tables.parse("web", nocite["data"]["web"])])
-    (tmp_path / "nocite.html").write_text(render.client_html(nocite), encoding="utf-8")
 
     one = copy.deepcopy(full_work)
     one["data"]["soha"] = one["data"]["soha"].split("\n")[0]

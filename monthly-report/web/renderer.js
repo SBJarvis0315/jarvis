@@ -141,9 +141,7 @@ const webEvidence = (report.webEvidence ?? []).filter(item =>
 );
 const webSlides = webEvidence;
 const sohaNote = '더 많은 답변은 <a href="https://www.soha-ai.com/login" target="_blank" rel="noopener noreferrer">Soha AI</a>에서 확인할 수 있습니다.';
-// 인용 캡처가 있으면 출처 표시(칩)에서 실제 링크를 확인하는 방법을 덧붙입니다.
-const webNote = 'AI 서비스에서 직접 확인한 답변 중 일부를 캡처했습니다.'
-  + (webSlides.some(item => item.citedUrl) ? ' (자사 콘텐츠 인용의 경우, AI 답변의 출처 칩에 마우스를 올리면 실제 링크를 확인할 수 있습니다.)' : '');
+const webNote = 'AI 서비스에서 직접 확인한 답변 중 일부를 캡처했습니다.';
 const galleries = [
   ['Soha AI 노출 사례', sohaNote, report.sohaEvidence ?? [], 3, 'soha-evidence'],
   ['AI 웹 답변', webNote, webSlides, 10, 'web-evidence'],
