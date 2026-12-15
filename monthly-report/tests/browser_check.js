@@ -50,14 +50,23 @@ const assert = require('assert');
     assert.strictEqual(await open_(), false);
   };
   await zoom(full, () => full);
-  // AI 웹 답변 안내: 인용 캡처가 있을 때만 출처 칩에서 실제 링크를 확인하는 방법을 덧붙인다
-  const webNote = page => page.locator('.evidence-panel[aria-label="AI 웹 답변"] .note').innerText();
-  assert.match(await webNote(full), /일부를 캡처했습니다\. \(자사 콘텐츠 인용의 경우, AI 답변의 출처 칩에 마우스를 올리면 실제 링크를 확인할 수 있습니다\.\)$/);
-  const nocite = await open('nocite.html');
-  assert.strictEqual((await webNote(nocite)).trim(), 'AI 서비스에서 직접 확인한 답변 중 일부를 캡처했습니다.');
+  // AI 웹 답변 안내 문구는 늘 같습니다(인용된 자리는 캡처에 빨간 테두리로 보이므로 따로 설명을 붙이지 않습니다).
+  assert.strictEqual((await full.locator('.evidence-panel[aria-label="AI 웹 답변"] .note').innerText()).trim(), 'AI 서비스에서 직접 확인한 답변 중 일부를 캡처했습니다.');
 
   // 네이버 발행 글과 익월 발행 예정(고정 건수·안내 문구)
-  assert.match(await full.locator('#content-lists').innerText(), /네이버 1건[\s\S]*블로그탭 3위/);
+  assert.match(await full.locator('#content-lists').innerText(), /네이버 1건[\s\S]*통합검색 1페이지/);
+  // 순위 표시는 어떤 폭에서도 줄이 바뀌지 않는다(‘통합검색 1페이지’처럼 긴 것도 한 줄)
+  for (const width of [1280, 1000, 760, 620, 380]) {
+    await full.setViewportSize({ width, height: 900 });
+    const badges = await full.locator('.rank-badge').evaluateAll(nodes => nodes.filter(node => node.textContent).map(node => {
+      const range = document.createRange(); range.selectNodeContents(node);
+      return [node.textContent, range.getClientRects().length, node.scrollWidth <= node.clientWidth + 1];
+    }));
+    assert.ok(badges.length >= 2);
+    for (const [text, lines, fits] of badges) assert.ok(lines === 1 && fits, `${width}px: ${text} ${lines}줄`);
+    assert.ok(await full.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `${width}px 가로 넘침`);
+  }
+  await full.setViewportSize({ width: 1280, height: 900 });
   const upcomingText = await full.locator('#upcoming-lists').innerText();
   assert.match(upcomingText, /롱폼 8건[\s\S]*다음 달 긴 글[\s\S]*나머지 7건은/);
   assert.match(upcomingText, /숏폼 1건/);
