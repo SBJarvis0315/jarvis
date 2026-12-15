@@ -34,6 +34,11 @@ def test_reports_in_a_real_browser(full_work, setup_work, tmp_path):
     (tmp_path / "full.html").write_text(render.client_html(full_work), encoding="utf-8")
     (tmp_path / "studio.html").write_text(render.studio_html(full_work), encoding="utf-8")
 
+    # 인용 캡처가 없는 리포트(언급만) — AI 웹 답변 안내에 출처 칩 설명이 붙지 않습니다.
+    nocite = copy.deepcopy(full_work)
+    nocite["data"]["web"] = tables.serialize([[*row[:5], ""] for row in tables.parse("web", nocite["data"]["web"])])
+    (tmp_path / "nocite.html").write_text(render.client_html(nocite), encoding="utf-8")
+
     one = copy.deepcopy(full_work)
     one["data"]["soha"] = one["data"]["soha"].split("\n")[0]
     one["data"]["web"] = ""
