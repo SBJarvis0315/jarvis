@@ -105,8 +105,17 @@ class FakeConsole:
         if self.script.get("login_error", {}).get(self.key):
             raise LoginError("휴대폰 승인 시간 초과")
 
+    def login(self):
+        self.logins = getattr(self, "logins", 0) + 1
+        if self.script.get("relogin_error", {}).get(self.key):
+            raise LoginError("휴대폰 승인 시간 초과")
+
     def inspect(self, resource, url):
         self.inspected.append((resource, url))
+        bounces = self.script.setdefault("inspect_login_errors", {})
+        if bounces.get(self.key, 0) > 0:  # 검사 화면이 로그인 화면으로 넘어간 횟수만큼
+            bounces[self.key] -= 1
+            raise LoginError("로그인이 풀렸습니다 (URL 검사 화면 대신 accounts.google.com/v3/signin/identifier 로 이동)")
         state = self.script.get("props", {}).get((self.key, resource), "no_access")
         if callable(state):
             state = state(url)
@@ -555,3 +564,137 @@ def test_failed_login_browser_is_closed_and_other_account_still_works(tmp_path):
     assert out == {"m": ir.AUTH, "g": ir.DONE_REQUESTED}
     assert closed[0] == "medical"  # 실패 즉시 닫힘 (growth 는 회차 끝에 닫힘)
     assert sorted(closed) == ["growth", "medical"]
+
+
+# ── 검사 화면이 로그인 화면으로 넘어갈 때 ────────────────────────────────────
+
+
+def test_inspect_bounced_to_login_once_logs_in_again_and_continues(tmp_path):
+    notion = FakeNotion([_row("a", "https://clearseouleye.com/1"), _row("b", "https://clearseouleye.com/2")])
+    script = {"props": {("growth", "sc-domain:clearseouleye.com"): "not_indexed"},
+              "inspect_login_errors": {"growth": 1}}
+    runner, consoles, _ = make_runner(tmp_path, notion, script)
+    out = {o.row.page_id: o.result for o in runner.run()}
+    assert out == {"a": ir.DONE_REQUESTED, "b": ir.DONE_REQUESTED}
+    assert consoles["growth"].logins == 1 and not runner.auth_failed
+
+
+def test_inspect_still_bounced_after_login_stops_the_account_and_raises_the_alert(tmp_path):
+    """로그인 판정은 통과하는데 검사 화면만 계속 막히던 상황: 조용히 넘어가지 않고 🔑 알림이 나가야 합니다."""
+    rows = [_row(f"r{i}", f"https://clearseouleye.com/{i}") for i in range(5)]
+    notion = FakeNotion(rows)
+    script = {"props": {("growth", "sc-domain:clearseouleye.com"): "not_indexed"},
+              "inspect_login_errors": {"growth": 99}}
+    runner, consoles, _ = make_runner(tmp_path, notion, script)
+    outs = runner.run()
+    assert {o.result for o in outs} == {ir.AUTH}
+    # 행마다 되풀이하지 않습니다: 첫 행에서 두 번 검사하고 한 번 로그인한 뒤 이 계정은 멈춥니다.
+    assert len(consoles["growth"].inspected) == 2 and consoles["growth"].logins == 1
+    assert "URL 검사 화면이 열리지 않습니다" in runner.auth_failed["growth"]
+    text, summary = ir.summarize(runner)
+    assert summary.result == "실패" and "🔑 growth@lead-gen.team 로그인 실패" in text
+    assert "🔑 로그인 필요" in ir.log_title("2026-12-18 09:00", auth_failed=sorted(runner.auth_failed))
+    assert all(notion.status(r["id"]) == "대기" for r in rows)  # 행은 건드리지 않음
+
+
+def test_relogin_failure_is_reported(tmp_path):
+    notion = FakeNotion([_row("a", "https://clearseouleye.com/1")])
+    script = {"props": {("growth", "sc-domain:clearseouleye.com"): "not_indexed"},
+              "inspect_login_errors": {"growth": 1}, "relogin_error": {"growth": True}}
+    runner, _, _ = make_runner(tmp_path, notion, script)
+    assert [o.result for o in runner.run()] == [ir.AUTH]
+    assert "휴대폰 승인" in runner.auth_failed["growth"]
+
+
+# ── 실제 브라우저로: 계정 화면을 잠깐 거쳤다 돌아오는 경우 ─────────────────────
+
+INSPECT_URL = "https://search.google.com/search-console/inspect"
+
+
+def _console(tmp_path, monkeypatch):
+    pytest.importorskip("playwright")
+    from notionwp.thumbnail import ThumbnailError, find_chromium
+
+    try:
+        monkeypatch.setenv("CHROMIUM_PATH", str(find_chromium()))
+    except ThumbnailError:  # pragma: no cover
+        pytest.skip("Chromium 이 없는 환경")
+    monkeypatch.setenv("LG_HOME", str(tmp_path))
+    return gsc.Console("growth", headless=True)
+
+
+def _html(body: str) -> dict:
+    return {"status": 200, "content_type": "text/html; charset=utf-8", "body": f"<html><body>{body}</body></html>"}
+
+
+def _go(url: str) -> dict:
+    """그 주소로 곧바로 넘기는 화면(가짜 응답으로는 302 를 줄 수 없어 스크립트로 넘깁니다)."""
+    return _html(f"<script>location.replace({url!r})</script>")
+
+
+def test_inspect_waits_while_google_passes_through_the_account_page(tmp_path, monkeypatch):
+    """로그인된 세션도 쿠키 갱신 때문에 accounts.google.com 을 잠깐 거칩니다. 풀린 것으로 보면 안 됩니다."""
+    with _console(tmp_path, monkeypatch) as c:
+        seen = []
+
+        def inspect(route):
+            seen.append(route.request.url)
+            if len(seen) == 1:  # 첫 방문은 계정 화면으로 보냈다가
+                return route.fulfill(**_go("https://accounts.google.com/RotateCookiesPage?x=1"))
+            route.fulfill(**_html("URL 검사<p>URL이 Google에 등록되어 있지 않음</p>"))
+
+        back = f"{INSPECT_URL}?resource_id=sc-domain%3Aexample.com&id=https%3A%2F%2Fexample.com%2Fa&hl=ko"
+        c.context.route(INSPECT_URL + "**", inspect)
+        c.context.route("https://accounts.google.com/**", lambda route: route.fulfill(**_html(
+            f"<script>setTimeout(() => location.replace({back!r}), 5000)</script>잠시만 기다려 주세요")))
+        result = c.inspect("sc-domain:example.com", "https://example.com/a", timeout=30)
+        assert result.state == "not_indexed" and len(seen) == 2
+        # 계정 화면에 막 도착한 순간(예전에는 여기서 '풀림'으로 단정)에도 돌아올 때까지 기다립니다.
+        c.page.goto("https://accounts.google.com/RotateCookiesPage?x=2", wait_until="domcontentloaded")
+        assert c.on_account_page() and c.signed_out() is False
+        assert c.where() == "search.google.com/search-console/inspect"
+
+
+def test_inspect_reports_a_real_sign_in_screen_with_where_it_landed(tmp_path, monkeypatch):
+    with _console(tmp_path, monkeypatch) as c:
+        c.context.route(INSPECT_URL + "**", lambda route: route.fulfill(
+            **_go("https://accounts.google.com/v3/signin/identifier?continue=x")))
+        c.context.route("https://accounts.google.com/**", lambda route: route.fulfill(**_html(
+            '<input type="email" name="identifier">')))
+        with pytest.raises(LoginError) as err:
+            c.inspect("sc-domain:example.com", "https://example.com/a", timeout=30)
+        assert "accounts.google.com/v3/signin/identifier" in str(err.value) and "continue=" not in str(err.value)
+        # 첫 화면 판정도 같은 기준입니다: 로그인 칸이 보이면 풀린 것.
+        c.context.route("https://search.google.com/search-console?hl=ko", lambda route: route.fulfill(
+            **_go("https://accounts.google.com/v3/signin/identifier?continue=x")))
+        assert c.logged_in() is False
+
+
+def test_notion_retries_when_the_edge_blocks_with_an_html_403(monkeypatch):
+    from notionwp import notion_api
+
+    class Resp:
+        def __init__(self, status, text, data=None):
+            self.status_code, self.text, self._data, self.headers = status, text, data, {}
+            self.ok = status < 400
+
+        def json(self):
+            return self._data
+
+    class Session:
+        def __init__(self, replies):
+            self.replies, self.calls = list(replies), 0
+
+        def request(self, method, url, **kw):
+            self.calls += 1
+            return self.replies.pop(0)
+
+    monkeypatch.setattr(notion_api.time, "sleep", lambda s: None)
+    client = notion_api.NotionClient.__new__(notion_api.NotionClient)
+    client.session = Session([Resp(403, "<!DOCTYPE html>\n<html>blocked</html>"), Resp(200, "{}", {"id": "p"})])
+    assert client._request("GET", "/pages/p") == {"id": "p"} and client.session.calls == 2
+    # 노션이 JSON 으로 답한 403(권한 없음)은 그대로 바로 실패합니다.
+    client.session = Session([Resp(403, '{"object":"error","code":"restricted_resource"}')])
+    with pytest.raises(NotionError):
+        client._request("GET", "/pages/p")
+    assert client.session.calls == 1

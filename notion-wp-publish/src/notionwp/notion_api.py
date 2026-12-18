@@ -53,7 +53,9 @@ class NotionClient:
                 continue
 
             # 429/5xx 는 재시도, 그 외 4xx 는 즉시 실패.
-            if resp.status_code == 429 or resp.status_code >= 500:
+            # 노션 앞단(방화벽)이 잠깐 막을 때는 403 에 JSON 이 아닌 HTML 화면이 옵니다. 이것도 재시도합니다.
+            blocked = resp.status_code == 403 and resp.text.lstrip()[:15].lower().startswith(("<!doctype", "<html"))
+            if resp.status_code == 429 or resp.status_code >= 500 or blocked:
                 if attempt == MAX_RETRIES - 1:
                     raise NotionError(
                         f"노션 요청 실패 {method} {path}: {resp.status_code} {resp.text[:300]}"

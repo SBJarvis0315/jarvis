@@ -381,22 +381,33 @@ class Runner:
         return self.consoles[key]
 
     def relogin(self, key: str) -> bool:
+        """검사 화면이 로그인 화면으로 넘어갔을 때. 첫 화면만 보는 판정(ensure_login)은 통과할 수 있어,
+        판정을 건너뛰고 로그인 절차를 직접 밟습니다(이미 로그인돼 있으면 바로 끝납니다)."""
         try:
-            self.consoles[key].ensure_login()
+            self.consoles[key].login()
             return True
         except LoginError as exc:
             self.auth_failed[key] = str(exc)
+            log.error("[%s] %s", key, exc)
             return False
 
     def inspect(self, key: str, resource: str, url: str) -> Inspection:
         c = self.console(key)
         try:
             return c.inspect(resource, url)
-        except LoginError:
+        except LoginError as first:
+            log.warning("[%s] %s — 다시 로그인합니다", key, first)
             # 실행 중에 로그인이 풀렸으면 한 번 다시 로그인합니다.
             if not self.relogin(key):
                 raise LoginError(self.auth_failed[key])
-            return c.inspect(resource, url)
+            try:
+                return c.inspect(resource, url)
+            except LoginError as exc:
+                # 로그인 절차는 통과하는데 검사 화면이 또 막혔습니다. 행마다 되풀이하지 않고,
+                # 이 계정은 이번 회차에 멈추고 사람에게 알립니다(실행 로그 🔑).
+                self.auth_failed[key] = f"로그인 절차는 통과했지만 URL 검사 화면이 열리지 않습니다 — {exc}"
+                log.error("[%s] %s", key, self.auth_failed[key])
+                raise LoginError(self.auth_failed[key]) from exc
 
     # 속성 찾기
     def probe(self, url: str) -> tuple[str, str, Inspection] | str:
