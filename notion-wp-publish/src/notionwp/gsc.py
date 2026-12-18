@@ -52,6 +52,8 @@ WRONG_PASSWORD = ("잘못된 비밀번호", "Wrong password")
 PHONE_PROMPT = ("휴대전화를 확인", "기기를 확인", "Google 앱", "Check your phone", "알림을 보냈습니다",
                 "Tap Yes", "‘예’를 탭", "'예'를 탭")
 EMAIL_INPUT = 'input[name="identifier"], #identifierId, input[type="email"]'
+#: 진짜 로그인 화면에만 있는 것(이메일·비밀번호 칸, 계정 고르기).
+SIGNIN_FORM = EMAIL_INPUT + ', input[type="password"], [data-identifier]'
 SKIP_BUTTONS = ("나중에", "건너뛰기", "지금은 안함", "Not now", "Skip")
 
 
@@ -209,6 +211,30 @@ class Console:
         box.press("Enter")
 
     # ── 로그인 ──
+    def where(self) -> str:
+        """지금 화면의 주소(쿼리 제외). 기록에 남길 때 씁니다."""
+        parts = urlparse(self.page.url)
+        return f"{parts.netloc}{parts.path}"[:120]
+
+    def on_account_page(self) -> bool:
+        return urlparse(self.page.url).netloc.endswith("accounts.google.com")
+
+    def signed_out(self, wait: int = 20) -> bool:
+        """구글 계정 화면(accounts.google.com)에 와 있을 때, 정말 로그인이 풀린 것인지 봅니다.
+
+        로그인된 세션도 쿠키를 갱신하느라 계정 화면을 잠깐 거쳤다가 원래 화면으로 돌아옵니다.
+        그래서 주소만 보고 단정하지 않고, 로그인 칸이 보이거나 `wait` 초가 지나도 돌아오지 않을 때만
+        풀린 것으로 봅니다."""
+        deadline = time.time() + wait
+        while True:
+            if "/search-console/about" in self.page.url:
+                return True
+            if not self.on_account_page():
+                return False
+            if self._visible(SIGNIN_FORM) or time.time() >= deadline:
+                return True
+            self.page.wait_for_timeout(1000)
+
     def account_signed_in(self) -> bool:
         """이 브라우저 프로필에 이 계정이 로그인돼 있는지 구글 계정 목록으로 확인합니다.
         (서치콘솔 화면에 이메일이 안 보여도 정확합니다)"""
@@ -224,8 +250,9 @@ class Console:
     def logged_in(self) -> bool:
         self.page.goto(GSC_HOME, wait_until="domcontentloaded")
         self.page.wait_for_timeout(3000)
-        url = self.page.url
-        if "accounts.google.com" in url or "/search-console/about" in url:
+        if self.on_account_page() and self.signed_out():
+            return False
+        if "/search-console/about" in self.page.url:
             return False
         if self.email.lower() in self.page.content().lower():
             return True
@@ -360,6 +387,12 @@ class Console:
         return False
 
     # ── URL 검사 ──
+    def _must_be_signed_in(self) -> None:
+        """검사 화면 대신 로그인 화면에 와 있으면 어디에 왔는지와 함께 알립니다."""
+        if "/search-console/about" in self.page.url or (self.on_account_page() and self.signed_out()):
+            where, shot = self.where(), self.shot("inspect-login")
+            raise LoginError(f"{self.email} 로그인이 풀렸습니다 (URL 검사 화면 대신 {where} 로 이동, 스크린샷 {shot})")
+
     def inspect(self, resource: str, url: str, *, timeout: int = 150) -> Inspection:
         page = self.page
         page.goto(
@@ -367,14 +400,12 @@ class Console:
             f"?resource_id={quote(resource, safe='')}&id={quote(url, safe='')}&hl=ko",
             wait_until="domcontentloaded",
         )
-        if "accounts.google.com" in page.url or "/search-console/about" in page.url:
-            raise LoginError(f"{self.email} 로그인이 풀렸습니다")
+        self._must_be_signed_in()
         deadline = time.time() + timeout
         text = ""
         while time.time() < deadline:
             page.wait_for_timeout(3000)
-            if "/search-console/about" in page.url:
-                raise LoginError(f"{self.email} 로그인이 풀렸습니다")
+            self._must_be_signed_in()
             # 권한이 없는 속성이면 서치콘솔이 다른 속성이나 첫 화면으로 돌려보냅니다.
             current = parse_qs(urlparse(page.url).query).get("resource_id", [""])[0]
             if "search-console" in page.url and current and current != resource:
