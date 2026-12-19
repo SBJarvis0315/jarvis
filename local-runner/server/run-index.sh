@@ -25,9 +25,15 @@ main() {
 
   # 색인 요청끼리만 겹치지 않게 잠급니다(썸네일 루틴과는 따로). 4시간 넘은 잠금은 비정상 종료로 봅니다.
   # 건너뛴 회차도 노션에 한 줄 남겨, 조용히 멈춘 것처럼 보이지 않게 합니다.
+  # 잠근 실행이 접속 끊김 등으로 죽어 잠금만 남았으면(잠금 안의 번호로 확인) 바로 풉니다.
   local lock="$lg_home/.index.lock"
   if ! mkdir "$lock" 2>/dev/null; then
-    if [ -n "$(find "$lock" -maxdepth 0 -mmin +240 2>/dev/null)" ]; then
+    local owner
+    owner="$(cat "$lock/pid" 2>/dev/null || true)"
+    if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then
+      echo "이전 회차(번호 $owner)가 끝나지 못하고 잠금만 남아 있어 풀고 진행합니다."
+      rm -rf "$lock" && mkdir "$lock"
+    elif [ -n "$(find "$lock" -maxdepth 0 -mmin +240 2>/dev/null)" ]; then
       rm -rf "$lock" && mkdir "$lock"
     else
       local since
@@ -38,6 +44,7 @@ main() {
       return 0
     fi
   fi
+  echo $$ >"$lock/pid"
   trap 'rm -rf "'"$lock"'"' EXIT
 
   local i
