@@ -544,6 +544,7 @@ def test_server_script_fallback_only_skips_when_row_was_written():
     sh = (Path(__file__).resolve().parents[2] / "local-runner" / "server" / "run-index.sh").read_text("utf-8")
     assert 'grep -q "실행 로그를 남겼습니다"' in sh  # '남기지 못했습니다' 에 걸리면 안 됩니다
     assert "--log-skip" in sh
+    assert 'echo $$ >"$lock/pid"' in sh and 'kill -0 "$owner"' in sh  # 죽은 실행의 잠금은 바로 풉니다
 
 
 # ── '대기'로 되돌린 행 ────────────────────────────────────────────────────────
