@@ -741,6 +741,34 @@ def test_inspect_reports_a_real_sign_in_screen_with_where_it_landed(tmp_path, mo
         assert c.logged_in() is False
 
 
+def test_inspect_signs_in_right_on_the_screen_it_was_sent_to(tmp_path, monkeypatch):
+    """12/19: 서치콘솔 홈 기준 로그인은 '완료' 인데 검사 화면만 signin/identifier 로 갔습니다.
+    이제 그 화면에서 이메일·비밀번호를 넣고, 구글이 돌려보낸 검사 화면으로 이어 갑니다."""
+    monkeypatch.setenv("GSC_GROWTH_PASSWORD", "pw")
+    with _console(tmp_path, monkeypatch) as c:
+        seen = []
+        back = f"{INSPECT_URL}?resource_id=sc-domain%3Aexample.com&id=https%3A%2F%2Fexample.com%2Fa&hl=ko"
+
+        def inspect(route):
+            seen.append(route.request.url)
+            if len(seen) == 1:
+                return route.fulfill(**_go("https://accounts.google.com/v3/signin/identifier?continue=x"))
+            route.fulfill(**_html("growth@lead-gen.team URL 검사<p>URL이 Google에 등록되어 있지 않음</p>"))
+
+        def accounts(route):
+            if "/identifier" in route.request.url:
+                return route.fulfill(**_html(
+                    '<input type="email" name="identifier" onkeydown="if(event.key===\'Enter\')'
+                    ' location.replace(\'https://accounts.google.com/v3/signin/challenge/pwd\')">'))
+            enter = f"if(event.key==='Enter') location.replace({back!r})"
+            route.fulfill(**_html(f'<input type="password" name="Passwd" onkeydown="{enter}">'))
+
+        c.context.route(INSPECT_URL + "**", inspect)
+        c.context.route("https://accounts.google.com/**", accounts)
+        result = c.inspect("sc-domain:example.com", "https://example.com/a", timeout=30)
+        assert result.state == "not_indexed"
+
+
 def test_notion_retries_when_the_edge_blocks_with_an_html_403(monkeypatch):
     from notionwp import notion_api
 
