@@ -751,8 +751,8 @@ def test_inspect_signs_in_right_on_the_screen_it_was_sent_to(tmp_path, monkeypat
 
         def inspect(route):
             seen.append(route.request.url)
-            if len(seen) == 1:
-                return route.fulfill(**_go("https://accounts.google.com/v3/signin/identifier?continue=x"))
+            if len(seen) == 1:  # 실제 구글처럼 로그인 화면 주소에 돌아갈 서치콘솔 주소가 그대로 붙습니다
+                return route.fulfill(**_go(f"https://accounts.google.com/v3/signin/identifier?continue={back}"))
             route.fulfill(**_html("growth@lead-gen.team URL 검사<p>URL이 Google에 등록되어 있지 않음</p>"))
 
         def accounts(route):
@@ -766,7 +766,23 @@ def test_inspect_signs_in_right_on_the_screen_it_was_sent_to(tmp_path, monkeypat
         c.context.route(INSPECT_URL + "**", inspect)
         c.context.route("https://accounts.google.com/**", accounts)
         result = c.inspect("sc-domain:example.com", "https://example.com/a", timeout=30)
-        assert result.state == "not_indexed"
+        assert result.state == "not_indexed" and len(seen) >= 2  # 로그인 화면을 거쳐 검사 화면으로
+
+
+def test_sign_in_screen_carrying_the_console_address_is_not_the_console(tmp_path, monkeypatch):
+    """12/19 13:04: 로그인 화면 주소의 continue=https://search.google.com/search-console… 와
+    미리 채운 이메일 때문에 4초 만에 '로그인 완료' 로 잘못 판정했습니다."""
+    with _console(tmp_path, monkeypatch) as c:
+        c.context.route("https://accounts.google.com/**", lambda route: route.fulfill(**_html(
+            '<input type="email" name="identifier" value="growth@lead-gen.team">')))
+        c.page.goto("https://accounts.google.com/v3/signin/identifier"
+                    "?continue=https://search.google.com/search-console?hl=ko&Email=growth@lead-gen.team")
+        assert not c.on_console() and not c.on_about()
+        c.context.route("https://search.google.com/**", lambda route: route.fulfill(**_html("홈")))
+        c.page.goto("https://search.google.com/search-console?hl=ko")
+        assert c.on_console()
+        c.page.goto("https://search.google.com/search-console/about?hl=ko")
+        assert c.on_about() and not c.on_console()
 
 
 def test_notion_retries_when_the_edge_blocks_with_an_html_403(monkeypatch):
