@@ -219,6 +219,25 @@ class Console:
     def on_account_page(self) -> bool:
         return urlparse(self.page.url).netloc.endswith("accounts.google.com")
 
+    def _console_path(self) -> str:
+        """서치콘솔 화면이면 그 경로, 아니면 빈 값.
+
+        주소 안 글자만 보면 안 됩니다. 구글 로그인 화면 주소에도
+        `continue=https://search.google.com/search-console…` 가 그대로 들어 있어,
+        12/19 에는 로그인 화면을 서치콘솔로 잘못 보고 '로그인 완료' 로 판정했습니다."""
+        parts = urlparse(self.page.url)
+        if parts.netloc == "search.google.com" and parts.path.startswith("/search-console"):
+            return parts.path
+        return ""
+
+    def on_about(self) -> bool:
+        """로그인 안 된 사람에게 보이는 서치콘솔 소개 화면."""
+        return self._console_path().startswith("/search-console/about")
+
+    def on_console(self) -> bool:
+        """로그인된 서치콘솔 화면(소개 화면 제외)."""
+        return bool(self._console_path()) and not self.on_about()
+
     def signed_out(self, wait: int = 20) -> bool:
         """구글 계정 화면(accounts.google.com)에 와 있을 때, 정말 로그인이 풀린 것인지 봅니다.
 
@@ -227,7 +246,7 @@ class Console:
         풀린 것으로 봅니다."""
         deadline = time.time() + wait
         while True:
-            if "/search-console/about" in self.page.url:
+            if self.on_about():
                 return True
             if not self.on_account_page():
                 return False
@@ -252,7 +271,7 @@ class Console:
         self.page.wait_for_timeout(3000)
         if self.on_account_page() and self.signed_out():
             return False
-        if "/search-console/about" in self.page.url:
+        if not self.on_console():
             return False
         if self.email.lower() in self.page.content().lower():
             return True
@@ -296,7 +315,7 @@ class Console:
 
         while time.time() < deadline:
             page.wait_for_timeout(2500)
-            if "search.google.com/search-console" in page.url and "/search-console/about" not in page.url:
+            if self.on_console():
                 if self.email.lower() in page.content().lower() or self.account_signed_in():
                     log.info("[%s] 로그인 완료", self.email)
                     return
@@ -381,16 +400,16 @@ class Console:
         self.page.goto(target, wait_until="domcontentloaded")
         self.page.wait_for_timeout(3000)
         blocked = self.on_account_page() and self.signed_out(wait=10)
-        if not blocked and "/search-console/about" not in self.page.url:
+        if not blocked and not self.on_about():
             return True
         try:
-            if "/search-console/about" in self.page.url:
+            if self.on_about():
                 self.login(approve_wait=60)
                 self.page.goto(target, wait_until="domcontentloaded")
             else:
                 self.login(approve_wait=60, here=True)
             self.page.wait_for_timeout(3000)
-            if not self.on_account_page() and "/search-console/about" not in self.page.url:
+            if self.on_console():
                 return True
             print(f"자동 로그인 뒤에도 검사 화면 대신 {self.where()} 에 있습니다 — "
                   "브라우저 화면에서 직접 마쳐 주세요.")
@@ -400,10 +419,8 @@ class Console:
         while time.time() < deadline:
             time.sleep(5)
             try:
-                current = self.page.url
-                if "search.google.com/search-console" in current and "/about" not in current \
-                        and not self.on_account_page():
-                    if "/search-console/inspect" in current:
+                if self.on_console():
+                    if self._console_path().startswith("/search-console/inspect"):
                         return True
                     self.page.goto(target, wait_until="domcontentloaded")
             except Exception:  # noqa: BLE001 - 사람이 창을 옮기는 중일 수 있습니다
@@ -413,7 +430,7 @@ class Console:
     # ── URL 검사 ──
     def _must_be_signed_in(self) -> None:
         """검사 화면 대신 로그인 화면에 와 있으면 어디에 왔는지와 함께 알립니다."""
-        if "/search-console/about" in self.page.url or (self.on_account_page() and self.signed_out()):
+        if self.on_about() or (self.on_account_page() and self.signed_out()):
             where, shot = self.where(), self.shot("inspect-login")
             raise LoginError(f"{self.email} 로그인이 풀렸습니다 (URL 검사 화면 대신 {where} 로 이동, 스크린샷 {shot})")
 
@@ -451,9 +468,9 @@ class Console:
             self._must_be_signed_in()
             # 권한이 없는 속성이면 서치콘솔이 다른 속성이나 첫 화면으로 돌려보냅니다.
             current = parse_qs(urlparse(page.url).query).get("resource_id", [""])[0]
-            if "search-console" in page.url and current and current != resource:
+            if self.on_console() and current and current != resource:
                 return Inspection("no_access", f"다른 속성으로 이동됨: {current}", self.shot("no-access"))
-            if "/search-console/welcome" in page.url or "/search-console/not-verified" in page.url:
+            if self._console_path().startswith(("/search-console/welcome", "/search-console/not-verified")):
                 return Inspection("no_access", "속성 목록에 없음", self.shot("no-access"))
             text = self.body()
             if has_any(text, NOT_INDEXED):
