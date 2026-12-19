@@ -475,6 +475,77 @@ def test_write_runlog_goes_to_index_log_db_with_mention(monkeypatch):
     assert len(n2.pages) == 1 and n2.pages[0]["children"][0]["type"] == "paragraph"  # 평소엔 멘션 없음
 
 
+def _units(text):
+    return sum(2 if ord(c) > 0xFFFF else 1 for c in text)
+
+
+def test_long_detail_is_split_under_notions_utf16_limit():
+    """12/18~19 회차: 상세가 이모지 때문에 UTF-16 으로 2002자가 돼 노션이 기록을 거절했습니다."""
+    from notionwp.runlog import Summary
+
+    class N:
+        def __init__(self):
+            self.pages = []
+
+        def _request(self, method, path, **kw):
+            for item in kw["json"]["properties"]["상세"]["rich_text"]:
+                if _units(item["text"]["content"]) > 2000:
+                    raise ir.NotionError("400 validation_error length should be ≤ 2000")
+            for b in kw["json"]["children"]:
+                for item in b[b["type"]]["rich_text"]:
+                    if item["type"] == "text" and _units(item["text"]["content"]) > 2000:
+                        raise ir.NotionError("400 validation_error length should be ≤ 2000")
+            self.pages.append(kw["json"])
+            return {}
+
+    detail = "\n".join(f"⏸ 고객사 · https://example.com/blog/{i}/ — 다음 회차로 이월 🔁" for i in range(80))
+    n = N()
+    ir.write_runlog(n, Summary("부분 성공", 3, detail), 1.0)
+    assert len(n.pages) == 1
+    parts = n.pages[0]["properties"]["상세"]["rich_text"]
+    assert len(parts) > 1 and "".join(p["text"]["content"] for p in parts) == detail
+
+
+def test_runlog_falls_back_to_short_row_when_notion_rejects():
+    from notionwp.runlog import Summary
+
+    class N:
+        def __init__(self):
+            self.calls = []
+
+        def _request(self, method, path, **kw):
+            self.calls.append(kw["json"])
+            if len(self.calls) == 1:
+                raise ir.NotionError("400 something else")
+            return {}
+
+    n = N()
+    ir.write_runlog(n, Summary("건너뜀", 0, "x" * 9000), None)
+    assert len(n.calls) == 2
+    second = n.calls[1]["properties"]
+    assert len(second["상세"]["rich_text"]) == 1 and second["결과"]["select"]["name"] == "실패"
+
+
+def test_log_skip_writes_a_row(monkeypatch):
+    import io
+    import sys
+
+    rows = []
+    monkeypatch.setenv("NOTION_TOKEN", "t")
+    monkeypatch.setattr(ir.it, "client", lambda token: object())
+    monkeypatch.setattr(ir, "write_runlog", lambda notion, summary, minutes, **kw: rows.append((summary, kw)))
+    monkeypatch.setattr(sys, "stdin", io.StringIO("이전 회차 실행 중"))
+    assert ir.main(["--log-skip"]) == 0
+    summary, kw = rows[0]
+    assert summary.result == "건너뜀" and "⏭ 건너뜀" in kw["title"]
+
+
+def test_server_script_fallback_only_skips_when_row_was_written():
+    sh = (Path(__file__).resolve().parents[2] / "local-runner" / "server" / "run-index.sh").read_text("utf-8")
+    assert 'grep -q "실행 로그를 남겼습니다"' in sh  # '남기지 못했습니다' 에 걸리면 안 됩니다
+    assert "--log-skip" in sh
+
+
 # ── '대기'로 되돌린 행 ────────────────────────────────────────────────────────
 
 

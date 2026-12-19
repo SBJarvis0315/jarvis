@@ -678,8 +678,29 @@ def log_title(when: str, *, auth_failed=(), check: bool = False, aborted: bool =
     return " ".join(parts)
 
 
+def _units(ch: str) -> int:
+    """노션은 글자 수를 UTF-16 단위로 셉니다. 이모지 같은 글자는 2로 셉니다."""
+    return 2 if ord(ch) > 0xFFFF else 1
+
+
 def _chunks(text: str, size: int = 1900) -> list[str]:
-    return [text[i:i + size] for i in range(0, len(text), size)] or [""]
+    """노션 글 칸 한 개 한도(2000)를 넘지 않게 나눕니다."""
+    out, cur, n = [], [], 0
+    for ch in text:
+        u = _units(ch)
+        if n + u > size:
+            out.append("".join(cur))
+            cur, n = [], 0
+        cur.append(ch)
+        n += u
+    if cur:
+        out.append("".join(cur))
+    return out or [""]
+
+
+def _rich(text: str, max_items: int = 20) -> list[dict[str, Any]]:
+    """속성 칸용 글. 길면 여러 조각으로 나눠 넣습니다(조각마다 2000 한도)."""
+    return [{"type": "text", "text": {"content": c}} for c in _chunks(text)[:max_items]]
 
 
 def _para(text: str) -> dict[str, Any]:
@@ -722,6 +743,9 @@ def notion_user_ids(notion, emails: list[str]) -> list[str]:
     return [u["id"] for u in users if ((u.get("person") or {}).get("email") or "").lower() in wanted]
 
 
+SHORT_NOTE = "상세 기록을 노션이 받지 않아 앞부분만 남겼습니다. 전체는 서버 기록 파일을 보세요.\n\n"
+
+
 def write_runlog(notion, summary: Summary, minutes: float | None, *, auth_failed=(), check: bool = False,
                  aborted: bool = False, title: str = "") -> None:
     """자동화 운영센터 › '발행 URL 자동 색인 요청 실행 로그' 에 회차마다 한 줄."""
@@ -739,7 +763,7 @@ def write_runlog(notion, summary: Summary, minutes: float | None, *, auth_failed
         "고객사": {"rich_text": [{"type": "text", "text": {"content": "전체"}}]},
         "처리 건수": {"number": summary.count},
         "결과": {"select": {"name": summary.result}},
-        "상세": {"rich_text": [{"type": "text", "text": {"content": summary.detail[:2000]}}]},
+        "상세": {"rich_text": _rich(summary.detail)},
         "단계": {"select": {"name": STAGE}},
     }
     if minutes is not None:
@@ -750,8 +774,21 @@ def write_runlog(notion, summary: Summary, minutes: float | None, *, auth_failed
             "children": log_blocks(summary.detail, auth_failed, mentions),
         })
         log.info("실행 로그를 남겼습니다 (%s)", summary.result)
+        return
     except NotionError as exc:
-        log.warning("실행 로그를 남기지 못했습니다: %s", str(exc)[:300])
+        log.warning("실행 로그를 남기지 못했습니다: %s — 줄여서 다시 남깁니다", str(exc)[:300])
+    # 상세가 어떤 이유로 거절돼도 회차 한 줄은 반드시 남깁니다(본문·상세를 줄여 다시).
+    props["상세"] = {"rich_text": _rich(summary.detail, max_items=1)}
+    known = ("성공", "부분 성공", "대상 없음", "실패")
+    props["결과"] = {"select": {"name": summary.result if summary.result in known else "실패"}}
+    try:
+        notion._request("POST", "/pages", json={
+            "parent": {"database_id": db}, "properties": props,
+            "children": log_blocks(SHORT_NOTE + summary.detail[:1500], auth_failed, mentions),
+        })
+        log.info("실행 로그를 남겼습니다 (줄인 기록, %s)", summary.result)
+    except NotionError as exc:
+        log.warning("실행 로그 기록 실패: %s", str(exc)[:300])
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -761,6 +798,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-rows", type=int, default=MAX_ROWS)
     parser.add_argument("--no-log", action="store_true", help="노션 실행 로그를 남기지 않음")
     parser.add_argument("--log-failure", action="store_true", help="표준입력의 기록을 '서버 실행 오류' 로그로 남김")
+    parser.add_argument("--log-skip", action="store_true", help="이전 회차가 아직 실행 중이라 건너뛴 회차를 로그로 남김")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(levelname)-7s %(message)s", datefmt="%H:%M:%S")
 
@@ -777,6 +815,14 @@ def main(argv: list[str] | None = None) -> int:
         when = datetime.now(KST).strftime("%Y-%m-%d %H:%M")
         write_runlog(notion, Summary(result="실패", count=0, detail=sys.stdin.read()[-3500:]), None,
                      title=f"{when} {STAGE} ❌ 서버 실행 오류")
+        return 0
+
+    if args.log_skip:
+        import sys
+
+        when = datetime.now(KST).strftime("%Y-%m-%d %H:%M")
+        write_runlog(notion, Summary(result="건너뜀", count=0, detail=sys.stdin.read()[-3500:]), None,
+                     title=f"{when} {STAGE} ⏭ 건너뜀 — 이전 회차가 아직 실행 중")
         return 0
 
     if args.dry_run:

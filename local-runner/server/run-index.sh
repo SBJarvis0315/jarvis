@@ -18,21 +18,27 @@ main() {
   export PATH="$lg_home/venv/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
   echo "== $(date '+%F %T') 시작: 색인 요청 $*"
 
+  local secrets="$lg_home/secrets.env"
+  if [ ! -f "$secrets" ]; then echo "비밀값 파일이 없습니다: $secrets"; return 1; fi
+  set -a; . "$secrets"; set +a
+  if [ -z "${NOTION_TOKEN:-}" ]; then echo "비밀값이 비어 있습니다: NOTION_TOKEN"; return 1; fi
+
   # 색인 요청끼리만 겹치지 않게 잠급니다(썸네일 루틴과는 따로). 4시간 넘은 잠금은 비정상 종료로 봅니다.
+  # 건너뛴 회차도 노션에 한 줄 남겨, 조용히 멈춘 것처럼 보이지 않게 합니다.
   local lock="$lg_home/.index.lock"
   if ! mkdir "$lock" 2>/dev/null; then
     if [ -n "$(find "$lock" -maxdepth 0 -mmin +240 2>/dev/null)" ]; then
       rm -rf "$lock" && mkdir "$lock"
     else
-      echo "이전 색인 요청 회차가 아직 실행 중이라 이번 회차는 건너뜁니다."; return 0
+      local since
+      since="$(date -r "$lock" '+%F %T' 2>/dev/null || echo '알 수 없음')"
+      echo "이전 색인 요청 회차가 아직 실행 중이라 이번 회차는 건너뜁니다 (잠금 시각 $since)."
+      ( cd "$repo/notion-wp-publish" && PYTHONPATH="$repo/notion-wp-publish/src" \
+          python -m notionwp.index_run --log-skip <<<"이전 색인 요청 회차가 아직 실행 중이라 이번 회차는 건너뛰었습니다. 잠금 시각 $since (4시간이 지나면 자동으로 풀립니다)." ) || true
+      return 0
     fi
   fi
   trap 'rm -rf "'"$lock"'"' EXIT
-
-  local secrets="$lg_home/secrets.env"
-  if [ ! -f "$secrets" ]; then echo "비밀값 파일이 없습니다: $secrets"; return 1; fi
-  set -a; . "$secrets"; set +a
-  if [ -z "${NOTION_TOKEN:-}" ]; then echo "비밀값이 비어 있습니다: NOTION_TOKEN"; return 1; fi
 
   local i
   for i in $(seq 1 24); do
@@ -57,7 +63,7 @@ main() {
   local status=$?
 
   # 파이썬이 실행 로그를 못 남긴 채 끝났으면(시작 전 오류 등) 기록 끝부분이라도 노션에 남깁니다.
-  if [ "$status" -ne 0 ] && ! grep -q "실행 로그를 남" "$log"; then
+  if [ "$status" -ne 0 ] && ! grep -q "실행 로그를 남겼습니다" "$log"; then
     tail -40 "$log" | python -m notionwp.index_run --log-failure || true
   fi
 
