@@ -269,20 +269,26 @@ class Console:
         log.info("[%s] 로그인이 풀려 있어 다시 로그인합니다", self.email)
         self.login(approve_wait=approve_wait, ask=ask)
 
-    def login(self, *, approve_wait: int = 180, ask: Callable[[str], str] | None = None) -> None:
+    def login(
+        self, *, approve_wait: int = 180, ask: Callable[[str], str] | None = None, here: bool = False
+    ) -> None:
         """비밀번호(+OTP)로 로그인합니다. `ask` 가 있으면(사람이 터미널 앞에 있을 때)
-        모르는 코드 입력을 터미널로 물어봅니다."""
+        모르는 코드 입력을 터미널로 물어봅니다.
+
+        `here=True` 면 새로 로그인 주소를 열지 않고 지금 떠 있는 구글 로그인 화면에서 그대로 진행합니다.
+        URL 검사 화면이 로그인 화면으로 넘어갔을 때 쓰며, 끝나면 구글이 원래 검사 화면으로 돌려보냅니다."""
         password = secret_for(self.key, "PASSWORD")
         otp_secret = secret_for(self.key, "TOTP")
         if not password:
             raise LoginError(f"{self.email} 비밀번호가 서버 secrets.env 에 없습니다 (GSC_{self.key.upper()}_PASSWORD)")
 
         page = self.page
-        page.goto(
-            "https://accounts.google.com/ServiceLogin?hl=ko"
-            f"&continue={quote(GSC_HOME, safe='')}&Email={quote(self.email)}",
-            wait_until="domcontentloaded",
-        )
+        if not here:
+            page.goto(
+                "https://accounts.google.com/ServiceLogin?hl=ko"
+                f"&continue={quote(GSC_HOME, safe='')}&Email={quote(self.email)}",
+                wait_until="domcontentloaded",
+            )
         deadline = time.time() + approve_wait + 180
         phone_since = 0.0
         last_text, same_since = "", time.time()
@@ -366,22 +372,40 @@ class Console:
         shot = self.shot("login-timeout")
         raise LoginError(f"{self.email} 로그인 시간 초과 (스크린샷 {shot})")
 
-    def wait_for_person(self, minutes: int = 20) -> bool:
-        """서버 화면(VNC)에서 사람이 로그인을 마칠 때까지 기다립니다. 자동 로그인이 막혔을 때만 씁니다."""
-        try:
-            self.login(approve_wait=60)
+    def screen_login(self, resource: str, url: str, minutes: int = 20) -> bool:
+        """서버 화면(VNC)용. 서치콘솔 홈이 아니라 실제로 쓰는 URL 검사 화면이 열릴 때까지 확인합니다.
+
+        홈은 열려도 검사 화면은 로그인 화면으로 넘어가는 일이 있어, 검사 화면 기준으로 봅니다.
+        막히면 그 화면에서 먼저 자동 로그인을 해 보고, 안 되면 사람이 마칠 때까지 기다립니다."""
+        target = self.inspect_url(resource, url)
+        self.page.goto(target, wait_until="domcontentloaded")
+        self.page.wait_for_timeout(3000)
+        blocked = self.on_account_page() and self.signed_out(wait=10)
+        if not blocked and "/search-console/about" not in self.page.url:
             return True
+        try:
+            if "/search-console/about" in self.page.url:
+                self.login(approve_wait=60)
+                self.page.goto(target, wait_until="domcontentloaded")
+            else:
+                self.login(approve_wait=60, here=True)
+            self.page.wait_for_timeout(3000)
+            if not self.on_account_page() and "/search-console/about" not in self.page.url:
+                return True
+            print(f"자동 로그인 뒤에도 검사 화면 대신 {self.where()} 에 있습니다 — "
+                  "브라우저 화면에서 직접 마쳐 주세요.")
         except LoginError as exc:
             print(f"자동 로그인이 멈춘 화면입니다 — 브라우저 화면에서 직접 마쳐 주세요. ({str(exc).splitlines()[0]})")
         deadline = time.time() + minutes * 60
         while time.time() < deadline:
             time.sleep(5)
             try:
-                url = self.page.url
-                if "search.google.com/search-console" in url and self.email.lower() in self.page.content().lower():
-                    return True
-                if "myaccount.google.com" in url:
-                    return self.logged_in()
+                current = self.page.url
+                if "search.google.com/search-console" in current and "/about" not in current \
+                        and not self.on_account_page():
+                    if "/search-console/inspect" in current:
+                        return True
+                    self.page.goto(target, wait_until="domcontentloaded")
             except Exception:  # noqa: BLE001 - 사람이 창을 옮기는 중일 수 있습니다
                 continue
         return False
@@ -393,14 +417,33 @@ class Console:
             where, shot = self.where(), self.shot("inspect-login")
             raise LoginError(f"{self.email} 로그인이 풀렸습니다 (URL 검사 화면 대신 {where} 로 이동, 스크린샷 {shot})")
 
+    @staticmethod
+    def inspect_url(resource: str, url: str) -> str:
+        return ("https://search.google.com/search-console/inspect"
+                f"?resource_id={quote(resource, safe='')}&id={quote(url, safe='')}&hl=ko")
+
+    def open_inspect(self, resource: str, url: str) -> None:
+        """검사 화면을 엽니다. 구글이 로그인 화면으로 보내면 그 자리에서 한 번 로그인하고 다시 엽니다.
+
+        첫 화면(서치콘솔 홈)은 열리는데 검사 화면만 로그인 화면(signin/identifier)으로 가는 일이 있어,
+        홈 기준 로그인 대신 막힌 그 화면에서 로그인을 마칩니다."""
+        page = self.page
+        page.goto(self.inspect_url(resource, url), wait_until="domcontentloaded")
+        if self.on_account_page() and self.signed_out():
+            where = self.where()
+            log.info("[%s] 검사 화면이 구글 로그인 화면(%s)으로 넘어가 그 자리에서 로그인합니다",
+                     self.email, where)
+            try:
+                self.login(approve_wait=60, here=True)
+            except LoginError as exc:
+                raise LoginError(f"{self.email} URL 검사 화면 대신 {where} 로 이동해 "
+                                 f"그 자리에서 로그인을 시도했지만 막혔습니다 — {exc}") from exc
+            page.goto(self.inspect_url(resource, url), wait_until="domcontentloaded")
+        self._must_be_signed_in()
+
     def inspect(self, resource: str, url: str, *, timeout: int = 150) -> Inspection:
         page = self.page
-        page.goto(
-            "https://search.google.com/search-console/inspect"
-            f"?resource_id={quote(resource, safe='')}&id={quote(url, safe='')}&hl=ko",
-            wait_until="domcontentloaded",
-        )
-        self._must_be_signed_in()
+        self.open_inspect(resource, url)
         deadline = time.time() + timeout
         text = ""
         while time.time() < deadline:
@@ -463,6 +506,16 @@ class Console:
 # ── 명령줄: 서버에서 처음 로그인하거나 상태를 볼 때 ─────────────────────────
 
 
+def screen_target(key: str) -> tuple[str, str]:
+    """화면 로그인 때 열어 볼 검사 화면: 그 계정의 첫 속성과 그 사이트 첫 화면."""
+    from .index_run import KNOWN_PROPERTIES  # 순환 참조를 피해 여기서 읽습니다
+
+    resource = next(r for k, r in KNOWN_PROPERTIES if k == key)
+    if resource.startswith("sc-domain:"):
+        return resource, f"https://www.{resource.split(':', 1)[1]}/"
+    return resource, resource
+
+
 def main(argv: list[str] | None = None) -> int:
     import argparse
 
@@ -483,11 +536,9 @@ def main(argv: list[str] | None = None) -> int:
 
     with Console(args.account, headless=False if args.cmd == "screen" else None) as gsc:
         if args.cmd == "screen":
-            if gsc.logged_in():
-                print(f"{gsc.email} 이미 로그인 상태입니다.")
-                return 0
-            ok = gsc.wait_for_person(args.minutes)
-            print(f"{gsc.email} 로그인 {'완료' if ok else '시간 초과'}")
+            resource, url = screen_target(args.account)
+            ok = gsc.screen_login(resource, url, args.minutes)
+            print(f"{gsc.email} URL 검사 화면 {'열림 — 로그인 완료' if ok else '안 열림 — 시간 초과'}")
             return 0 if ok else 1
         if args.cmd == "login":
             try:
