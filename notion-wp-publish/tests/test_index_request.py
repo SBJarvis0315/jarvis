@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -704,32 +705,65 @@ def _go(url: str) -> dict:
     return _html(f"<script>location.replace({url!r})</script>")
 
 
+HOME_RE = re.compile(r"^https://search\.google\.com/search-console\?")
+HOME = "https://search.google.com/search-console?resource_id=sc-domain%3Aexample.com&hl=ko"
+# 12/20 확인: 검사 화면 주소의 id 는 URL 이 아니라 서치콘솔 자체 번호입니다.
+RESULT = f"{INSPECT_URL}?resource_id=sc-domain%3Aexample.com&id=b19RP5MgH0tVl2RfZSoAZA&hl=ko"
+
+
+def _home_page() -> dict:
+    """속성 첫 화면: 맨 위 검색칸에 URL 을 넣고 Enter 를 누르면 검사 화면으로 갑니다."""
+    enter = f"if(event.key==='Enter' && this.value==='https://example.com/a') location.replace({RESULT!r})"
+    hint = "'sc-domain:example.com'에 있는 모든 URL 검사"
+    return _html(f'<input placeholder="{hint}" onkeydown="{enter}">개요')
+
+
+def _result_page(route):
+    route.fulfill(**_html("https://example.com/a URL 검사<p>URL이 Google에 등록되어 있지 않음</p>"))
+
+
+def test_inspect_types_the_url_into_the_console_search_box(tmp_path, monkeypatch):
+    """`inspect?id=<URL>` 로 바로 가면 404 라, 속성 첫 화면의 검색칸에 URL 을 넣어 검사합니다."""
+    with _console(tmp_path, monkeypatch) as c:
+        homes = []
+
+        def home(route):
+            homes.append(route.request.url)
+            route.fulfill(**_home_page())
+
+        c.context.route(HOME_RE, home)
+        c.context.route(INSPECT_URL + "**", _result_page)
+        result = c.inspect("sc-domain:example.com", "https://example.com/a", timeout=30)
+        assert result.state == "not_indexed"
+        assert homes == [HOME] and "id=b19RP5MgH0tVl2RfZSoAZA" in c.page.url
+
+
 def test_inspect_waits_while_google_passes_through_the_account_page(tmp_path, monkeypatch):
     """로그인된 세션도 쿠키 갱신 때문에 accounts.google.com 을 잠깐 거칩니다. 풀린 것으로 보면 안 됩니다."""
     with _console(tmp_path, monkeypatch) as c:
-        seen = []
+        homes = []
 
-        def inspect(route):
-            seen.append(route.request.url)
-            if len(seen) == 1:  # 첫 방문은 계정 화면으로 보냈다가
+        def home(route):
+            homes.append(route.request.url)
+            if len(homes) == 1:  # 첫 방문은 계정 화면으로 보냈다가
                 return route.fulfill(**_go("https://accounts.google.com/RotateCookiesPage?x=1"))
-            route.fulfill(**_html("URL 검사<p>URL이 Google에 등록되어 있지 않음</p>"))
+            route.fulfill(**_home_page())
 
-        back = f"{INSPECT_URL}?resource_id=sc-domain%3Aexample.com&id=https%3A%2F%2Fexample.com%2Fa&hl=ko"
-        c.context.route(INSPECT_URL + "**", inspect)
+        c.context.route(HOME_RE, home)
+        c.context.route(INSPECT_URL + "**", _result_page)
         c.context.route("https://accounts.google.com/**", lambda route: route.fulfill(**_html(
-            f"<script>setTimeout(() => location.replace({back!r}), 5000)</script>잠시만 기다려 주세요")))
+            f"<script>setTimeout(() => location.replace({HOME!r}), 5000)</script>잠시만 기다려 주세요")))
         result = c.inspect("sc-domain:example.com", "https://example.com/a", timeout=30)
-        assert result.state == "not_indexed" and len(seen) == 2
+        assert result.state == "not_indexed" and len(homes) == 2
         # 계정 화면에 막 도착한 순간(예전에는 여기서 '풀림'으로 단정)에도 돌아올 때까지 기다립니다.
         c.page.goto("https://accounts.google.com/RotateCookiesPage?x=2", wait_until="domcontentloaded")
         assert c.on_account_page() and c.signed_out() is False
-        assert c.where() == "search.google.com/search-console/inspect"
+        assert c.where() == "search.google.com/search-console"
 
 
 def test_inspect_reports_a_real_sign_in_screen_with_where_it_landed(tmp_path, monkeypatch):
     with _console(tmp_path, monkeypatch) as c:
-        c.context.route(INSPECT_URL + "**", lambda route: route.fulfill(
+        c.context.route(HOME_RE, lambda route: route.fulfill(
             **_go("https://accounts.google.com/v3/signin/identifier?continue=x")))
         c.context.route("https://accounts.google.com/**", lambda route: route.fulfill(**_html(
             '<input type="email" name="identifier">')))
@@ -737,37 +771,35 @@ def test_inspect_reports_a_real_sign_in_screen_with_where_it_landed(tmp_path, mo
             c.inspect("sc-domain:example.com", "https://example.com/a", timeout=30)
         assert "accounts.google.com/v3/signin/identifier" in str(err.value) and "continue=" not in str(err.value)
         # 첫 화면 판정도 같은 기준입니다: 로그인 칸이 보이면 풀린 것.
-        c.context.route("https://search.google.com/search-console?hl=ko", lambda route: route.fulfill(
-            **_go("https://accounts.google.com/v3/signin/identifier?continue=x")))
         assert c.logged_in() is False
 
 
 def test_inspect_signs_in_right_on_the_screen_it_was_sent_to(tmp_path, monkeypatch):
-    """12/19: 서치콘솔 홈 기준 로그인은 '완료' 인데 검사 화면만 signin/identifier 로 갔습니다.
-    이제 그 화면에서 이메일·비밀번호를 넣고, 구글이 돌려보낸 검사 화면으로 이어 갑니다."""
+    """12/19: 홈 기준 로그인은 '완료' 인데 서치콘솔이 signin/identifier 로 보냈습니다.
+    이제 그 화면에서 이메일·비밀번호를 넣고, 구글이 돌려보낸 서치콘솔에서 검사를 이어 갑니다."""
     monkeypatch.setenv("GSC_GROWTH_PASSWORD", "pw")
     with _console(tmp_path, monkeypatch) as c:
-        seen = []
-        back = f"{INSPECT_URL}?resource_id=sc-domain%3Aexample.com&id=https%3A%2F%2Fexample.com%2Fa&hl=ko"
+        homes = []
 
-        def inspect(route):
-            seen.append(route.request.url)
-            if len(seen) == 1:  # 실제 구글처럼 로그인 화면 주소에 돌아갈 서치콘솔 주소가 그대로 붙습니다
-                return route.fulfill(**_go(f"https://accounts.google.com/v3/signin/identifier?continue={back}"))
-            route.fulfill(**_html("growth@lead-gen.team URL 검사<p>URL이 Google에 등록되어 있지 않음</p>"))
+        def home(route):
+            homes.append(route.request.url)
+            if len(homes) == 1:  # 실제 구글처럼 로그인 화면 주소에 돌아갈 서치콘솔 주소가 그대로 붙습니다
+                return route.fulfill(**_go(f"https://accounts.google.com/v3/signin/identifier?continue={HOME}"))
+            route.fulfill(**_home_page())
 
         def accounts(route):
             if "/identifier" in route.request.url:
                 return route.fulfill(**_html(
                     '<input type="email" name="identifier" onkeydown="if(event.key===\'Enter\')'
                     ' location.replace(\'https://accounts.google.com/v3/signin/challenge/pwd\')">'))
-            enter = f"if(event.key==='Enter') location.replace({back!r})"
+            enter = f"if(event.key==='Enter') location.replace({HOME!r})"
             route.fulfill(**_html(f'<input type="password" name="Passwd" onkeydown="{enter}">'))
 
-        c.context.route(INSPECT_URL + "**", inspect)
+        c.context.route(HOME_RE, home)
+        c.context.route(INSPECT_URL + "**", _result_page)
         c.context.route("https://accounts.google.com/**", accounts)
         result = c.inspect("sc-domain:example.com", "https://example.com/a", timeout=30)
-        assert result.state == "not_indexed" and len(seen) >= 2  # 로그인 화면을 거쳐 검사 화면으로
+        assert result.state == "not_indexed" and len(homes) >= 2  # 로그인 화면을 거쳐 검사 화면으로
 
 
 def test_sign_in_screen_carrying_the_console_address_is_not_the_console(tmp_path, monkeypatch):

@@ -261,7 +261,8 @@ class Console:
             resp = self.context.request.get(
                 "https://accounts.google.com/ListAccounts?gpsia=1&source=ChromiumBrowser&json=standard", timeout=20_000
             )
-            return self.email.lower() in resp.text().lower()
+            text = resp.text().lower().replace("\\u0040", "@").replace("\\x40", "@")
+            return self.email.lower() in text
         except Exception as exc:  # noqa: BLE001
             log.warning("계정 목록 확인 실패: %s", exc)
             return False
@@ -316,10 +317,12 @@ class Console:
         while time.time() < deadline:
             page.wait_for_timeout(2500)
             if self.on_console():
-                if self.email.lower() in page.content().lower() or self.account_signed_in():
-                    log.info("[%s] 로그인 완료", self.email)
-                    return
-                raise LoginError(f"로그인은 됐지만 {self.email} 계정이 아닙니다 — 프로필을 확인하세요")
+                if not (self.email.lower() in page.content().lower() or self.account_signed_in()):
+                    # 계정마다 프로필이 따로라 다른 계정일 일은 거의 없습니다. 화면에 이메일이 안 보이는
+                    # 경우가 있어(12/20) 멈추지 않고 기록만 남깁니다. 권한은 검사 단계에서 다시 드러납니다.
+                    log.warning("[%s] 로그인 뒤 화면에서 계정 이메일을 확인하지 못했습니다", self.email)
+                log.info("[%s] 로그인 완료", self.email)
+                return
 
             text = self.body()
             if has_any(text, INSECURE):
@@ -392,11 +395,11 @@ class Console:
         raise LoginError(f"{self.email} 로그인 시간 초과 (스크린샷 {shot})")
 
     def screen_login(self, resource: str, url: str, minutes: int = 20) -> bool:
-        """서버 화면(VNC)용. 서치콘솔 홈이 아니라 실제로 쓰는 URL 검사 화면이 열릴 때까지 확인합니다.
+        """서버 화면(VNC)용. 그 계정이 쓰는 속성의 서치콘솔 화면이 열릴 때까지 확인합니다.
 
-        홈은 열려도 검사 화면은 로그인 화면으로 넘어가는 일이 있어, 검사 화면 기준으로 봅니다.
-        막히면 그 화면에서 먼저 자동 로그인을 해 보고, 안 되면 사람이 마칠 때까지 기다립니다."""
-        target = self.inspect_url(resource, url)
+        막히면 그 화면에서 먼저 자동 로그인을 해 보고, 안 되면 사람이 마칠 때까지 기다립니다.
+        `url` 은 맞춘 뒤 시험 삼아 검사해 볼 주소입니다(main 에서 씀)."""
+        target = self.console_url(resource)
         self.page.goto(target, wait_until="domcontentloaded")
         self.page.wait_for_timeout(3000)
         blocked = self.on_account_page() and self.signed_out(wait=10)
@@ -420,9 +423,7 @@ class Console:
             time.sleep(5)
             try:
                 if self.on_console():
-                    if self._console_path().startswith("/search-console/inspect"):
-                        return True
-                    self.page.goto(target, wait_until="domcontentloaded")
+                    return True
             except Exception:  # noqa: BLE001 - 사람이 창을 옮기는 중일 수 있습니다
                 continue
         return False
@@ -435,34 +436,72 @@ class Console:
             raise LoginError(f"{self.email} 로그인이 풀렸습니다 (URL 검사 화면 대신 {where} 로 이동, 스크린샷 {shot})")
 
     @staticmethod
-    def inspect_url(resource: str, url: str) -> str:
-        return ("https://search.google.com/search-console/inspect"
-                f"?resource_id={quote(resource, safe='')}&id={quote(url, safe='')}&hl=ko")
+    def console_url(resource: str) -> str:
+        """그 속성의 서치콘솔 첫 화면."""
+        return f"https://search.google.com/search-console?resource_id={quote(resource, safe='')}&hl=ko"
 
-    def open_inspect(self, resource: str, url: str) -> None:
-        """검사 화면을 엽니다. 구글이 로그인 화면으로 보내면 그 자리에서 한 번 로그인하고 다시 엽니다.
-
-        첫 화면(서치콘솔 홈)은 열리는데 검사 화면만 로그인 화면(signin/identifier)으로 가는 일이 있어,
-        홈 기준 로그인 대신 막힌 그 화면에서 로그인을 마칩니다."""
+    def _search_box(self):
+        """맨 위 'URL 검사' 검색칸. 화면 구성이 조금 바뀌어도 찾도록 몇 가지로 봅니다."""
+        name = re.compile(r"URL 검사|Inspect any URL|inspect", re.I)
         page = self.page
-        page.goto(self.inspect_url(resource, url), wait_until="domcontentloaded")
+        for loc in (page.get_by_placeholder(name), page.get_by_role("combobox", name=name),
+                    page.get_by_role("searchbox", name=name), page.get_by_role("textbox", name=name)):
+            try:
+                if loc.first.is_visible(timeout=500):
+                    return loc.first
+            except Exception:  # noqa: BLE001
+                continue
+        return None
+
+    def open_inspect(self, resource: str, url: str, *, wait: int = 30) -> None:
+        """그 속성의 첫 화면을 열고 맨 위 검색칸에 URL 을 넣어 검사 화면으로 갑니다.
+
+        예전처럼 `inspect?resource_id=…&id=<URL>` 주소로 바로 가면 지금은 404 가 납니다
+        (12/20 확인: 서치콘솔이 id 에 URL 대신 자체 번호를 씁니다). 그래서 사람이 하던 대로
+        검색칸에 URL 을 넣습니다. 구글이 로그인 화면으로 보내면 그 자리에서 한 번 로그인합니다."""
+        page = self.page
+        page.goto(self.console_url(resource), wait_until="domcontentloaded")
+        page.wait_for_timeout(2000)
         if self.on_account_page() and self.signed_out():
             where = self.where()
-            log.info("[%s] 검사 화면이 구글 로그인 화면(%s)으로 넘어가 그 자리에서 로그인합니다",
+            log.info("[%s] 서치콘솔이 구글 로그인 화면(%s)으로 넘어가 그 자리에서 로그인합니다",
                      self.email, where)
             try:
                 self.login(approve_wait=60, here=True)
             except LoginError as exc:
-                raise LoginError(f"{self.email} URL 검사 화면 대신 {where} 로 이동해 "
+                raise LoginError(f"{self.email} 서치콘솔 대신 {where} 로 이동해 "
                                  f"그 자리에서 로그인을 시도했지만 막혔습니다 — {exc}") from exc
-            page.goto(self.inspect_url(resource, url), wait_until="domcontentloaded")
+            page.goto(self.console_url(resource), wait_until="domcontentloaded")
         self._must_be_signed_in()
+        # 권한 없는 속성이면 다른 속성·환영 화면으로 갑니다. 그 판정은 inspect 가 합니다.
+        current = parse_qs(urlparse(page.url).query).get("resource_id", [""])[0]
+        if not self.on_console() or (current and current != resource):
+            return
+        deadline = time.time() + wait
+        box = None
+        while time.time() < deadline and box is None:
+            box = self._search_box()
+            if box is None:
+                page.wait_for_timeout(1000)
+        if box is not None:
+            box.click()
+            box.fill(url)
+        else:  # 검색칸 이름이 바뀐 경우: 안내 문구를 눌러 초점을 옮기고 타자로 넣습니다.
+            hint = page.get_by_text(re.compile(r"에 있는 모든 URL 검사|Inspect any URL", re.I))
+            try:
+                hint.first.click(timeout=5000)
+            except Exception as exc:  # noqa: BLE001
+                shot = self.shot("no-search-box")
+                raise InspectError(f"URL 검사 검색칸을 찾지 못했습니다 (스크린샷 {shot})") from exc
+            page.keyboard.type(url)
+        page.keyboard.press("Enter")
 
     def inspect(self, resource: str, url: str, *, timeout: int = 150) -> Inspection:
         page = self.page
         self.open_inspect(resource, url)
         deadline = time.time() + timeout
         text = ""
+        started = time.time()
         while time.time() < deadline:
             page.wait_for_timeout(3000)
             self._must_be_signed_in()
@@ -472,7 +511,12 @@ class Console:
                 return Inspection("no_access", f"다른 속성으로 이동됨: {current}", self.shot("no-access"))
             if self._console_path().startswith(("/search-console/welcome", "/search-console/not-verified")):
                 return Inspection("no_access", "속성 목록에 없음", self.shot("no-access"))
+            if not self._console_path().startswith("/search-console/inspect"):
+                continue  # 검색칸에 넣은 URL 의 검사 화면으로 넘어가는 중
             text = self.body()
+            # 검사 화면 맨 위에 검사 중인 URL 이 보입니다. 30초가 지나도 안 보이면 그대로 판정합니다.
+            if url.rstrip("/") not in text and time.time() - started < 30:
+                continue
             if has_any(text, NOT_INDEXED):
                 return Inspection("not_indexed", text[:500], self.shot("not-indexed"))
             if has_any(text, INDEXED):
@@ -555,8 +599,16 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "screen":
             resource, url = screen_target(args.account)
             ok = gsc.screen_login(resource, url, args.minutes)
-            print(f"{gsc.email} URL 검사 화면 {'열림 — 로그인 완료' if ok else '안 열림 — 시간 초과'}")
-            return 0 if ok else 1
+            print(f"{gsc.email} 서치콘솔 {'열림 — 로그인 완료' if ok else '안 열림 — 시간 초과'}")
+            if not ok:
+                return 1
+            try:  # 실제로 쓰는 URL 검사까지 되는지 한 번 확인합니다(요청은 하지 않음).
+                result = gsc.inspect(resource, url, timeout=90)
+                print(f"시험 검사 ({url}): {result.state} · 스크린샷 {result.screenshot}")
+            except (LoginError, InspectError) as exc:
+                print(f"시험 검사 실패: {exc}")
+                return 1
+            return 0
         if args.cmd == "login":
             try:
                 gsc.ensure_login(approve_wait=args.wait, ask=input)
