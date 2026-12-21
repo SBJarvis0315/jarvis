@@ -20,11 +20,12 @@ from . import quarter_source
 csv.field_size_limit(1 << 30)
 
 CHANNELS = ["ChatGPT", "Claude", "Perplexity", "Gemini", "Google AI Overview", "Google AI Mode", "Naver AI 브리핑", "Naver AI 탭"]
-KINDS = ["추천 목록", "본문 참고", "출처 표기"]
+KINDS = ["추천 목록", "본문 참고", "출처 표기", "확인 필요"]
 KIND_NOTE = {
     "추천 목록": "병원을 묻는 질문에 답변이 병원 이름을 후보로 직접 제시",
     "본문 참고": "정보형 답변 본문이 병원 이름과 자료를 근거로 소개",
     "출처 표기": "답변 옆 출처 칩·링크·영상 카드 이름으로만 병원 이름이 표시",
+    "확인 필요": "다른 병원과 섞였을 수 있어 집계에서 따로 둔 답변",
 }
 
 
@@ -83,16 +84,16 @@ def classify_mentions(rows: list[dict[str, str]], brand: str, mix_text: str = ""
             continue
         text = row.get("응답 텍스트", "")
         where, hits = mention_kind(text, brand)
-        if where == "none":
-            kind = "확인 필요"
-        elif where == "body":
-            kind = "추천 목록" if row.get("카테고리") == "추천" else "본문 참고"
-        else:
-            kind = "출처 표기"
         flat = re.sub(r"\s+", "", text)
         mix = bool(mix_text and re.search(mix_text, flat)) or bool(
             mix_sources and re.search(mix_sources, row.get("인용 출처", ""))
         )
+        if where == "none" or mix:
+            kind = "확인 필요"  # 본문에 이름이 없거나 다른 병원과 섞였을 수 있는 답변(사람이 원문 확인)
+        elif where == "body":
+            kind = "추천 목록" if row.get("카테고리") == "추천" else "본문 참고"
+        else:
+            kind = "출처 표기"
         out.append(
             {
                 "channel": row["분석 모델"],
@@ -327,4 +328,255 @@ def compute(folder: Path, quarter: str, brand: str, mix: dict[str, str] | None =
         "soha": soha_part(folder, quarter, brand, mix or {}),
         "google": google_part(folder, quarter),
         "notion": notion_part(folder, quarter),
+    }
+
+
+# ── 분기 리뷰 확장 계산(샘플 구성: 미노출 질문 · 많이 인용된 글 · 분기 합산 채널 · 추천 질문 · 검색 글 그룹) ──
+
+CHANNEL_KO = {
+    "Google AI Overview": "Google AI 개요",
+    "Google AI Mode": "Google AI 모드",
+    "Naver AI 브리핑": "네이버 AI 브리핑",
+    "Naver AI 탭": "네이버 AI 탭",
+}
+
+
+def ko(channel: str) -> str:
+    return CHANNEL_KO.get(channel, channel)
+
+
+def _norm_url(url: str) -> str:
+    return urllib.parse.unquote(url).split("#")[0].split("?")[0].rstrip("/").replace("://www.", "://")
+
+
+def _published(folder: Path, domain: str) -> dict[str, dict[str, str]]:
+    """플래너에서 발행 완료된 글 가운데 자사 도메인 주소가 적힌 글. 주소 → 유형·제목·발행월."""
+    notion = _read_json(folder, "notion.json") or {}
+    out = {}
+    for month, rows in (notion.get("titles") or {}).items():
+        for kind, title, url in rows:
+            if url and domain in url:
+                out[_norm_url(url)] = {"kind": kind, "title": title, "month": month}
+    return out
+
+
+def _short_title(title: str) -> str:
+    return re.split(r"\s*[|｜]\s*", title)[0].strip()
+
+
+def soha_more(folder: Path, quarter: str, brand: str, mix: dict[str, str], logic_from: str = "") -> dict[str, Any]:
+    data = _read_json(folder, "soha-runs.json")
+    domain = data["site"]["domain"].removeprefix("www.")
+    start, end = quarter_source.quarter_range(quarter)
+    prev_start, _ = quarter_source.quarter_range(quarter_source.previous_quarter(quarter))
+    days = [run["analysisDate"] for run in data["runs"]]
+    inside = [day for day in days if start.isoformat() <= day <= end.isoformat()]
+    before = [day for day in days if max(prev_start.isoformat(), logic_from) <= day < start.isoformat()]
+    base, last, prev = before[-1], inside[-1], inside[-2]
+    published = _published(folder, domain)
+
+    # 미노출 질문(마지막 회차)
+    covered: dict[str, bool] = defaultdict(bool)
+    category: dict[str, str] = {}
+    for row in _rows(folder, last):
+        covered[row["프롬프트 내용"]] |= _true(row.get("인용 및 언급 여부", ""))
+        category[row["프롬프트 내용"]] = row.get("카테고리", "")
+    uncovered = [{"question": question, "category": category[question]} for question, seen in covered.items() if not seen]
+
+    # 분기 합산 채널별 노출률·언급률, 많이 인용된 자사 글, 회차별 언급 유형, 추천 질문
+    def quarter_channels(chosen: list[str]) -> dict[str, dict[str, int]]:
+        table: dict[str, Counter] = defaultdict(Counter)
+        for day in chosen:
+            for row in _rows(folder, day):
+                if not row.get("응답 텍스트", "").strip():
+                    continue
+                item = table[row["분석 모델"]]
+                item["answers"] += 1
+                item["exposed"] += _true(row.get("인용 및 언급 여부", ""))
+                item["mentioned"] += _true(row.get("언급 여부", ""))
+        return {name: dict(values) for name, values in table.items()}
+
+    was, now = quarter_channels(before), quarter_channels(inside)
+    channel_quarters = [{"channel": name, "before": was.get(name), "after": now.get(name)} for name in CHANNELS]
+    totals = {
+        key: {field: sum(item.get(field, 0) for item in table.values()) for field in ("answers", "exposed", "mentioned")}
+        for key, table in (("before", was), ("after", now))
+    }
+
+    cited: Counter = Counter()
+    cited_channels: dict[str, set[str]] = defaultdict(set)
+    own_answers = published_answers = 0
+    kinds_by_run, rec_by_run = {}, {}
+    channel_cited_runs: dict[str, list[int]] = defaultdict(list)
+    for day in [*before[:-1], base, *inside]:
+        rows = _rows(folder, day)
+        items = classify_mentions(rows, brand, mix.get("text", ""), mix.get("sources", ""))
+        kinds_by_run[day] = dict(Counter(item["kind"] for item in items))
+        rec_by_run[day] = [item for item in items if item["kind"] == "추천 목록" and not item["mix"]]
+        per_channel: Counter = Counter()
+        for row in rows:
+            per_channel[row["분석 모델"]] += _true(row.get("인용 여부", ""))
+            if day < start.isoformat():
+                continue
+            pages = {
+                _norm_url(url.strip())
+                for url in row.get("인용 출처", "").split(" | ")
+                if (urllib.parse.urlsplit(url.strip()).hostname or "").removeprefix("www.").endswith(domain)
+            }
+            if pages:
+                own_answers += 1
+                published_answers += any(page in published for page in pages)
+            for page in pages:
+                cited[page] += 1
+                cited_channels[page].add(row["분석 모델"])
+        if day >= base:
+            for name in CHANNELS:
+                channel_cited_runs[name].append(per_channel.get(name, 0))
+    top_pages = [
+        {
+            "url": page,
+            "answers": count,
+            "channels": len(cited_channels[page]),
+            "title": _short_title(published[page]["title"]) if page in published else "",
+            "kind": published.get(page, {}).get("kind", ""),
+            "month": published.get(page, {}).get("month", ""),
+        }
+        for page, count in cited.most_common(10)
+    ]
+
+    rec_questions: dict[str, str] = {}
+    for row in _rows(folder, last):
+        if row.get("카테고리") == "추천":
+            rec_questions[row["프롬프트 ID"]] = row["프롬프트 내용"]
+    rec_rows = []
+    for prompt_id, question in rec_questions.items():
+
+        def cell(day: str, prompt_id: str = prompt_id) -> list[dict[str, Any]]:
+            found = [item for item in rec_by_run[day] if item["prompt_id"] == prompt_id]
+            return sorted(
+                ({"channel": item["channel"], "rank": int(item["rank"]) if item["rank"].isdigit() else None} for item in found),
+                key=lambda item: item["rank"] or 99,
+            )
+
+        runs_named = sum(any(item["prompt_id"] == prompt_id for item in rec_by_run[day]) for day in inside)
+        rec_rows.append({"question": question, "base": cell(base), "last": cell(last), "runs": runs_named})
+    rec_rows.sort(key=lambda row: (-len(row["last"]), -row["runs"], -len(row["base"])))
+
+    def rec_stats(day: str) -> dict[str, int]:
+        items = rec_by_run[day]
+        return {
+            "answers": len(items),
+            "top3": sum(1 for item in items if item["rank"].isdigit() and int(item["rank"]) <= 3),
+            "first": sum(1 for item in items if item["rank"] == "1"),
+            "channels": len({item["channel"] for item in items}),
+            "questions": len({item["prompt_id"] for item in items}),
+        }
+
+    def by_channel(day: str) -> dict[str, dict[str, int]]:
+        items = classify_mentions(_rows(folder, day), brand, mix.get("text", ""), mix.get("sources", ""))
+        return {name: dict(Counter(item["kind"] for item in items if item["channel"] == name)) for name in CHANNELS}
+
+    return {
+        "base": base,
+        "prev": prev,
+        "last": last,
+        "runs_before": before,
+        "runs_inside": inside,
+        "uncovered": uncovered,
+        "channel_quarters": channel_quarters,
+        "channel_totals": totals,
+        "channel_cited_runs": dict(channel_cited_runs),
+        "run_days": [base, *inside],
+        "top_pages": top_pages,
+        "cited_pages": len(cited),
+        "cited_published_pages": sum(1 for page in cited if page in published),
+        "own_answers": own_answers,
+        "published_answers": published_answers,
+        "kinds_by_run": kinds_by_run,
+        "kinds_by_channel": {day: by_channel(day) for day in (base, prev, last)},
+        "recommend_rows": rec_rows,
+        "recommend_total": len(rec_questions),
+        "recommend_ever": sum(1 for row in rec_rows if row["runs"]),
+        "recommend_stats": {day: rec_stats(day) for day in (base, prev, last)},
+    }
+
+
+def google_more(folder: Path, quarter: str, domain: str) -> dict[str, Any]:
+    """월별 글 단위 검색 성과: 발행 글과 그 밖의 글로 나눈 월별 클릭·노출, 줄어든 글, 분기 발행 글 상위."""
+    data = _read_json(folder, "google-pages.json")
+    if not data:
+        return {"error": "글 단위 검색 자료가 없습니다."}
+    published = _published(folder, domain)
+    start, _ = quarter_source.quarter_range(quarter)
+    months = sorted(data)
+    groups = []
+    for month in months:
+        ours = [row for row in data[month]["page"] if _norm_url(row["key"]) in published]
+        rest = [row for row in data[month]["page"] if _norm_url(row["key"]) not in published]
+        groups.append(
+            {
+                "month": month,
+                "ours": sum(row["clicks"] for row in ours),
+                "ours_impressions": sum(row["impressions"] for row in ours),
+                "ours_pages": len(ours),
+                "rest": sum(row["clicks"] for row in rest),
+                "rest_impressions": sum(row["impressions"] for row in rest),
+            }
+        )
+
+    def name_of(url: str) -> str:
+        page = _norm_url(url)
+        if page in published:
+            return _short_title(published[page]["title"])
+        tail = urllib.parse.urlsplit(page).path.strip("/")
+        last = tail.split("/")[-1].replace("-", " ")
+        return "홈" if not tail else ("/" + tail if last.isdigit() else last)
+
+    def compare(first: str, second: str, count: int = 8) -> list[dict[str, Any]]:
+        was = {row["key"]: row for row in data[first]["page"]}
+        now = {row["key"]: row for row in data[second]["page"]}
+        rows = sorted(was, key=lambda key: now.get(key, {}).get("clicks", 0) - was[key]["clicks"])[:count]
+        return [
+            {
+                "name": name_of(key),
+                "ours": _norm_url(key) in published,
+                "before": was[key]["clicks"],
+                "after": now.get(key, {}).get("clicks", 0),
+                "before_position": was[key]["position"],
+                "after_position": now.get(key, {}).get("position"),
+                "before_impressions": was[key]["impressions"],
+                "after_impressions": now.get(key, {}).get("impressions", 0),
+            }
+            for key in rows
+        ]
+
+    in_quarter = [month for month in months if month >= start.isoformat()[:7]]
+    totals: dict[str, dict[str, float]] = defaultdict(lambda: {"clicks": 0, "impressions": 0, "weighted": 0})
+    for month in in_quarter:
+        for row in data[month]["page"]:
+            page = _norm_url(row["key"])
+            if page in published:
+                totals[page]["clicks"] += row["clicks"]
+                totals[page]["impressions"] += row["impressions"]
+                totals[page]["weighted"] += row["position"] * row["impressions"]
+    ours_top = [
+        {
+            "title": _short_title(published[page]["title"]),
+            "kind": published[page]["kind"],
+            "month": published[page]["month"],
+            "clicks": values["clicks"],
+            "impressions": values["impressions"],
+            "position": round(values["weighted"] / values["impressions"], 1) if values["impressions"] else None,
+        }
+        for page, values in sorted(totals.items(), key=lambda item: -item[1]["clicks"])[:8]
+    ]
+    return {
+        "groups": groups,
+        "published_urls": len(published),
+        "ours_top": ours_top,
+        "compare": {
+            "from": months[1] if len(months) > 1 else months[0],
+            "to": in_quarter[-2] if len(in_quarter) > 1 else in_quarter[-1],
+        },
+        "decliners": compare(*(lambda a, b: (a, b))(months[1], in_quarter[-2])),
     }

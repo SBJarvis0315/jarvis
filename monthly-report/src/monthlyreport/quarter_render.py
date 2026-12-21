@@ -1,7 +1,8 @@
 """분기 리뷰 슬라이드(가로형 HTML) — quarter_math 수치 + prose.json 문안 + 소하 답변 캡처로 한 파일을 만듭니다.
 
+모든 슬라이드는 같은 틀입니다: 번호·섹션 라벨 → 그 장의 핵심 결과를 적은 큰 문장 → 근거(차트·표·카드) → 요약 띠 → 출처.
+큰 문장과 요약 띠는 prose.json 에서 오고, 수치·차트·표는 원본에서 계산합니다.
 슬라이드는 1280x720 고정 크기이고 화면 폭에 맞춰 줄어듭니다. 인쇄하면 한 장에 한 슬라이드(가로)로 나옵니다.
-'편집' 을 켜면 문구를 바로 고칠 수 있고, '고객용 HTML 저장' 은 편집 도구를 뺀 파일을 내려받습니다.
 """
 
 from __future__ import annotations
@@ -10,16 +11,16 @@ import base64
 import html
 import io
 import json
+import urllib.parse
 from datetime import date
 from pathlib import Path
 from typing import Any
 
 from . import quarter_math, quarter_source
 
-INK, MUTED, LINE, TEAL, PAPER = "#202125", "#565860", "#dedfe2", "#365c8b", "#f5f5f5"
-GREY = "#b9bcc3"
-KIND_COLORS = {"롱폼": "#365c8b", "숏폼": "#7f9cc2", "네이버": "#3d8b6e", "엔티티": "#c08a3e"}
-MENTION_COLORS = {"추천 목록": "#365c8b", "본문 참고": "#7f9cc2", "출처 표기": "#c7cdd6"}
+NAVY, BLUE, SKY, PALE, GREY, LINE = "#0b0f4d", "#2f5fe3", "#9bb3f2", "#d5daec", "#c3c9dc", "#dcdfec"
+KIND_COLORS = {"롱폼": NAVY, "숏폼": BLUE, "네이버": SKY, "엔티티": "#c9cfe6"}
+MENTION_COLORS = {"추천 목록": BLUE, "본문 참고": SKY, "출처 표기": "#cfd4e6", "확인 필요": "#e3b5b0"}
 
 
 def esc(value: Any) -> str:
@@ -28,17 +29,26 @@ def esc(value: Any) -> str:
 
 def num(value: float | int | None) -> str:
     if value is None:
-        return "–"
+        return "-"
     return f"{value:,.0f}" if float(value).is_integer() else f"{value:,.1f}"
 
 
 def pct(value: float | None) -> str:
-    return "–" if value is None else f"{value:.1f}%"
+    return "-" if value is None else f"{value:.1f}%"
+
+
+def man(value: float) -> str:
+    """노출 수처럼 큰 값을 '112.2만' 으로."""
+    return f"{value / 10000:.1f}만"
 
 
 def md(day: str) -> str:
     parsed = date.fromisoformat(day)
     return f"{parsed.month}/{parsed.day}"
+
+
+def month_label(month: str, year: bool = False) -> str:
+    return f"{month[2:4]}.{month[5:]}" if year else f"{int(month[5:])}월"
 
 
 def ed(text: str, tag: str = "p", cls: str = "") -> str:
@@ -50,108 +60,198 @@ def ed(text: str, tag: str = "p", cls: str = "") -> str:
 # ── 차트(SVG) ───────────────────────────────────────────────────────────────
 
 
-def stacked_bars(
+def _svg(width: int, height: int, parts: list[str]) -> str:
+    return f'<svg viewBox="0 0 {width} {height}" width="{width}" height="{height}" role="img">{"".join(parts)}</svg>'
+
+
+def combo(
+    labels: list[str],
+    bars: list[float],
+    line: list[float],
+    width: int,
+    height: int,
+    bar_text: Any = num,
+    line_text: Any = num,
+    base: set[int] | None = None,
+    faded: set[int] | None = None,
+) -> str:
+    """막대(아래 62%) + 꺾은선(위쪽 띠). 축 대신 값을 직접 적습니다."""
+    base, faded = base or set(), faded or set()
+    top, bottom, left, right = 22, 30, 10, 10
+    plot_h = height - top - bottom
+    slot = (width - left - right) / len(labels)
+    bar = min(48, slot * 0.8)
+    small = " s" if slot < 56 else ""
+    peak = max(bars) or 1
+    low, high = min(line), max(line)
+    floor = top + plot_h
+    parts = [f'<line x1="{left}" x2="{width - right}" y1="{floor}" y2="{floor}" stroke="{LINE}"/>']
+    for index, value in enumerate(bars):
+        x = left + slot * index + (slot - bar) / 2
+        h = plot_h * 0.6 * value / peak
+        opacity = ' opacity=".45"' if index in faded else ""
+        color = GREY if index in base else BLUE
+        parts.append(f'<rect x="{x:.1f}" y="{floor - h:.1f}" width="{bar:.1f}" height="{h:.1f}" rx="2" fill="{color}"{opacity}/>')
+        inside = h > 26
+        parts.append(
+            f'<text x="{x + bar / 2:.1f}" y="{floor - h + 15 if inside else floor - h - 5:.1f}" text-anchor="middle" '
+            f'class="{"v" if index in base or not inside else "vw"}{small}">{bar_text(value)}</text>'
+        )
+        parts.append(f'<text x="{x + bar / 2:.1f}" y="{height - 9}" text-anchor="middle" class="l">{esc(labels[index])}</text>')
+    points = []
+    for index, value in enumerate(line):
+        share = (value - low) / (high - low) if high > low else 0.5
+        points.append((left + slot * index + slot / 2, top + plot_h * (0.05 + 0.27 * (1 - share))))
+    parts.append(
+        f'<polyline fill="none" stroke="{NAVY}" stroke-width="2.5" points="{" ".join(f"{x:.1f},{y:.1f}" for x, y in points)}"/>'
+    )
+    for index, (x, y) in enumerate(points):
+        parts.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="3.5" fill="{NAVY}"/>')
+        parts.append(f'<text x="{x:.1f}" y="{y - 8:.1f}" text-anchor="middle" class="vn">{line_text(line[index])}</text>')
+    return _svg(width, height, parts)
+
+
+def stacked(
     labels: list[str],
     series: list[tuple[str, str, list[float]]],
     width: int,
     height: int,
     faded: set[int] | None = None,
-    totals: bool = True,
-    unit: str = "",
+    split: tuple[int, str, str] | None = None,
+    inner: str | None = None,
 ) -> str:
+    """누적 막대. split=(index, 앞 이름, 뒤 이름) 은 구간 구분선, inner 는 막대 안에 값을 적을 계열 이름."""
     faded = faded or set()
-    top, bottom, left, right = 26, 34, 8, 8
+    top, bottom, left, right = 26 if not split else 40, 30, 10, 10
     plot_h = height - top - bottom
     sums = [sum(values[index] for _, _, values in series) for index in range(len(labels))]
     peak = max(sums) or 1
     slot = (width - left - right) / len(labels)
-    bar = min(54, slot * 0.62)
-    parts = [f'<svg viewBox="0 0 {width} {height}" width="{width}" height="{height}" role="img">']
-    parts.append(f'<line x1="{left}" x2="{width - right}" y1="{top + plot_h}" y2="{top + plot_h}" stroke="{LINE}"/>')
+    bar = min(52, slot * 0.66)
+    floor = top + plot_h
+    parts = [f'<line x1="{left}" x2="{width - right}" y1="{floor}" y2="{floor}" stroke="{LINE}"/>']
+    if split:
+        x = left + slot * split[0]
+        parts.append(f'<line x1="{x:.1f}" x2="{x:.1f}" y1="8" y2="{floor}" stroke="{GREY}" stroke-dasharray="3 4"/>')
+        parts.append(f'<text x="{x - 8:.1f}" y="17" text-anchor="end" class="t">{esc(split[1])}</text>')
+        parts.append(f'<text x="{x + 8:.1f}" y="17" class="t">{esc(split[2])}</text>')
     for index, label in enumerate(labels):
         x = left + slot * index + (slot - bar) / 2
-        y = top + plot_h
+        y = floor
         opacity = ' opacity=".45"' if index in faded else ""
-        for _, color, values in series:
+        for name, color, values in series:
             h = plot_h * values[index] / peak
-            if h > 0:
-                y -= h
-                parts.append(f'<rect x="{x:.1f}" y="{y:.1f}" width="{bar:.1f}" height="{h:.1f}" fill="{color}"{opacity}/>')
-        if totals and sums[index]:
-            parts.append(
-                f'<text x="{x + bar / 2:.1f}" y="{y - 6:.1f}" text-anchor="middle" class="v">{num(sums[index])}{unit}</text>'
-            )
-        parts.append(f'<text x="{x + bar / 2:.1f}" y="{height - 12}" text-anchor="middle" class="l">{esc(label)}</text>')
-    parts.append("</svg>")
-    return "".join(parts)
+            if h <= 0:
+                continue
+            y -= h
+            parts.append(f'<rect x="{x:.1f}" y="{y:.1f}" width="{bar:.1f}" height="{h:.1f}" fill="{color}"{opacity}/>')
+            if name == inner and h > 15:
+                parts.append(
+                    f'<text x="{x + bar / 2:.1f}" y="{y + h / 2 + 4:.1f}" text-anchor="middle" class="vw">{num(values[index])}</text>'
+                )
+        if sums[index]:
+            parts.append(f'<text x="{x + bar / 2:.1f}" y="{y - 5:.1f}" text-anchor="middle" class="v">{num(sums[index])}</text>')
+        parts.append(f'<text x="{x + bar / 2:.1f}" y="{height - 9}" text-anchor="middle" class="l">{esc(label)}</text>')
+    return _svg(width, height, parts)
 
 
-def line_chart(
-    labels: list[str],
-    values: list[float | None],
-    width: int,
-    height: int,
-    low: float,
-    high: float,
-    unit: str = "",
-    color: str = TEAL,
-    mark_last: bool = True,
-) -> str:
-    top, bottom, left, right = 24, 34, 30, 16
+def line_chart(labels: list[str], values: list[float], width: int, height: int, low: float, high: float, unit: str = "") -> str:
+    top, bottom, left, right = 24, 30, 34, 22
     plot_w, plot_h = width - left - right, height - top - bottom
     step = plot_w / max(1, len(labels) - 1)
 
     def y_of(value: float) -> float:
         return top + plot_h * (1 - (value - low) / (high - low))
 
-    parts = [f'<svg viewBox="0 0 {width} {height}" width="{width}" height="{height}" role="img">']
+    parts = []
     for tick in (low, (low + high) / 2, high):
         parts.append(
             f'<line x1="{left}" x2="{width - right}" y1="{y_of(tick):.1f}" y2="{y_of(tick):.1f}" stroke="{LINE}" stroke-dasharray="3 4"/>'
         )
-        parts.append(f'<text x="{left - 6}" y="{y_of(tick) + 4:.1f}" text-anchor="end" class="l">{num(tick)}</text>')
-    points = [(left + step * index, y_of(value)) for index, value in enumerate(values) if value is not None]
+        parts.append(f'<text x="{left - 6}" y="{y_of(tick) + 4:.1f}" text-anchor="end" class="t">{num(tick)}</text>')
+    points = [(left + step * index, y_of(value)) for index, value in enumerate(values)]
     parts.append(
-        '<polyline fill="none" stroke="{}" stroke-width="2.5" points="{}"/>'.format(
-            color, " ".join(f"{x:.1f},{y:.1f}" for x, y in points)
-        )
+        f'<polyline fill="none" stroke="{BLUE}" stroke-width="2.5" points="{" ".join(f"{x:.1f},{y:.1f}" for x, y in points)}"/>'
     )
     for index, (x, y) in enumerate(points):
-        first_or_last = index in (0, len(points) - 1)
-        parts.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{4.5 if first_or_last else 3}" fill="{color if index else GREY}"/>')
-        if first_or_last or values[index] == max(v for v in values if v is not None):
-            parts.append(f'<text x="{x:.1f}" y="{y - 10:.1f}" text-anchor="middle" class="v">{num(values[index])}{unit}</text>')
-    for index, label in enumerate(labels):
-        if index % 2 == 0 or index == len(labels) - 1:
-            parts.append(
-                f'<text x="{left + step * index:.1f}" y="{height - 12}" text-anchor="middle" class="l">{esc(label)}</text>'
-            )
-    parts.append("</svg>")
-    return "".join(parts)
+        edge = index in (0, len(points) - 1)
+        parts.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{4.5 if edge else 3.2}" fill="{GREY if index == 0 else BLUE}"/>')
+        below = 0 < index < len(points) - 1 and values[index] < values[index - 1] and values[index] <= values[index + 1]
+        parts.append(
+            f'<text x="{x:.1f}" y="{y + 17 if below else y - 9:.1f}" text-anchor="middle" class="{"vn" if edge else "vs"}">{values[index]:.1f}{unit if edge else ""}</text>'
+        )
+        parts.append(f'<text x="{x:.1f}" y="{height - 9}" text-anchor="middle" class="l">{esc(labels[index])}</text>')
+    return _svg(width, height, parts)
 
 
-def bar_chart(
-    labels: list[str], values: list[float], width: int, height: int, highlight: set[int], base_index: int | None = 0
-) -> str:
-    top, bottom, left, right = 24, 34, 8, 8
-    plot_h = height - top - bottom
-    peak = max(values) or 1
-    slot = (width - left - right) / len(labels)
-    bar = slot * 0.6
-    parts = [f'<svg viewBox="0 0 {width} {height}" width="{width}" height="{height}" role="img">']
-    for index, (label, value) in enumerate(zip(labels, values, strict=True)):
-        x = left + slot * index + (slot - bar) / 2
-        h = plot_h * value / peak
-        color = GREY if index == base_index else (TEAL if index in highlight else "#9fb3cf")
-        parts.append(f'<rect x="{x:.1f}" y="{top + plot_h - h:.1f}" width="{bar:.1f}" height="{h:.1f}" rx="2" fill="{color}"/>')
-        if index in highlight or index == base_index:
-            parts.append(
-                f'<text x="{x + bar / 2:.1f}" y="{top + plot_h - h - 6:.1f}" text-anchor="middle" class="v">{num(value)}</text>'
-            )
-        if index % 2 == 0 or index == len(labels) - 1:
-            parts.append(f'<text x="{x + bar / 2:.1f}" y="{height - 12}" text-anchor="middle" class="l">{esc(label)}</text>')
-    parts.append(f'<line x1="{left}" x2="{width - right}" y1="{top + plot_h}" y2="{top + plot_h}" stroke="{LINE}"/></svg>')
-    return "".join(parts)
+def spark(values: list[float], width: int = 150, height: int = 22) -> str:
+    peak, low = max(values) or 1, min(values)
+    span = (peak - low) or 1
+    step = (width - 8) / max(1, len(values) - 1)
+    points = [(4 + step * index, 3 + (height - 6) * (1 - (value - low) / span)) for index, value in enumerate(values)]
+    return _svg(
+        width,
+        height,
+        [
+            f'<polyline fill="none" stroke="{SKY}" stroke-width="1.8" points="{" ".join(f"{x:.1f},{y:.1f}" for x, y in points)}"/>',
+            f'<circle cx="{points[-1][0]:.1f}" cy="{points[-1][1]:.1f}" r="2.6" fill="{BLUE}"/>',
+        ],
+    )
+
+
+def hbars(items: list[tuple[str, float, str, bool]], name_width: int = 150) -> str:
+    """가로 막대(이름 · 막대 · 값). 마지막 값은 강조 여부."""
+    peak = max(value for _, value, _, _ in items) or 1
+    rows = "".join(
+        f'<div class="hrow{" own" if own else ""}"><span style="width:{name_width}px">{esc(name)}</span>'
+        f'<div><i style="width:{value / peak * 100:.1f}%"></i></div><b>{esc(text)}</b></div>'
+        for name, value, text, own in items
+    )
+    return f'<div class="hbars">{rows}</div>'
+
+
+def legend(items: list[tuple[str, str]], note: str = "", dots: set[str] | None = None) -> str:
+    dots = dots or set()
+    spans = "".join(
+        f'<span><i class="{"dot" if name in dots else ""}" style="background:{color}"></i>{esc(name)}</span>'
+        for name, color in items
+    )
+    return f'<div class="legend">{spans}{f"<span>{esc(note)}</span>" if note else ""}</div>'
+
+
+def table(head: list[Any], rows: list[list[Any]], cls: str = "") -> str:
+    """칸은 문자열 또는 (내용 HTML, class). 머리 칸도 같습니다."""
+
+    def cell(tag: str, value: Any) -> str:
+        text, klass = value if isinstance(value, tuple) else (esc(value), "")
+        return f"<{tag}{f' class={chr(34)}{klass}{chr(34)}' if klass else ''}>{text}</{tag}>"
+
+    body = "".join(
+        "<tr{}>{}</tr>".format(
+            ' class="hl"' if row and row[0] == "__hl__" else "",
+            "".join(cell("td", value) for value in (row[1:] if row and row[0] == "__hl__" else row)),
+        )
+        for row in rows
+    )
+    return f'<table class="{cls}"><thead><tr>{"".join(cell("th", value) for value in head)}</tr></thead><tbody>{body}</tbody></table>'
+
+
+def kpi(cap: str, big: str, sub: str = "", dark: bool = False, size: str = "") -> str:
+    return (
+        f'<article class="card{" dark" if dark else ""}"><p class="cap">{esc(cap)}</p>'
+        f'<div class="big {size}" data-edit>{esc(big)}</div>{ed(sub, "p", "sub") if sub else ""}</article>'
+    )
+
+
+def numbered(items: list[list[str]]) -> str:
+    return (
+        f'<div class="numbered n{len(items)}">'
+        + "".join(
+            f'<article class="card"><div class="no">{index:02d}</div><h3 data-edit>{esc(title)}</h3><p data-edit>{esc(text)}</p></article>'
+            for index, (title, text) in enumerate(items, 1)
+        )
+        + "</div>"
+    )
 
 
 # ── 캡처 ────────────────────────────────────────────────────────────────────
@@ -175,331 +275,629 @@ def case(folder: Path, item: dict[str, Any]) -> str:
     """소하 '프롬프트 상세' 실제 화면(잘라 낸 부분)과 확인 포인트."""
     images = "".join(
         f'<button type="button" class="zoom" aria-label="크게 보기"><img src="{image_data(folder / "captures" / part["file"], part.get("crop"))}" '
-        f'alt="{esc(item["channel"])} 답변 화면"></button>'
+        f'alt="{esc(quarter_math.ko(item["channel"]))} 답변 화면"></button>'
         for part in item["shots"]
     )
     points = "".join(f"<li data-edit>{esc(point)}</li>" for point in item.get("points", []))
     return (
         f'<div class="case"><figure class="shot">{images}</figure><div class="case-side">'
-        f'<span class="chip">{esc(item["channel"])}</span><p class="q">“{esc(item["question"])}”</p>'
-        f'<p class="muted">Soha AI {esc(item["date"].replace("-", "."))} 분석 답변 화면</p><ul>{points}</ul>'
-        f'<p class="note">빨간 테두리는 병원 이름·홈페이지 링크가 나온 자리입니다. 답변 글은 바꾸지 않았습니다.</p></div></div>'
+        f'<div><span class="tag ours">{esc(quarter_math.ko(item["channel"]))}</span> <span class="tag">{md(item["date"])} 회차</span></div>'
+        f'<p class="q">“{esc(item["question"])}”</p><ul>{points}</ul></div></div>'
     )
 
 
 # ── 슬라이드 ───────────────────────────────────────────────────────────────
 
 
-def slide(number: int, title: str, body: str, kicker: str = "", cls: str = "") -> str:
-    head = f'<div class="kicker">{esc(kicker)}</div>' if kicker else ""
-    return (
-        f'<section class="slide {cls}"><header>{head}<h2 data-edit>{esc(title)}</h2></header>'
-        f'<div class="content">{body}</div><footer><span>참포도나무병원 · 2026년 4분기 GEO 리뷰</span>'
-        f"<span>{number:02d}</span></footer></section>"
-    )
+class Deck:
+    def __init__(self, prose: dict[str, Any]) -> None:
+        self.prose = prose
+        self.slides: list[str] = []
+        self.count = 0
+
+    def add(
+        self, key: str, section: str, body: str, foot: str = "", strip: bool = True, text: dict[str, Any] | None = None
+    ) -> None:
+        text = text or self.prose.get(key) or {}
+        self.count += 1
+        band = ed(text["strip"], "p", "strip") if strip and text.get("strip") else ""
+        self.slides.append(
+            f'<section class="slide" data-key="{esc(key)}"><div class="label"><b>{self.count:02d}</b>· {esc(section)}</div>'
+            f'<h2 data-edit>{esc(text.get("headline", ""))}</h2><div class="body">{body}{band}</div>'
+            f'<div class="base"><p class="foot" data-edit>{esc(text.get("foot", foot))}</p><span class="pg">{self.count:02d}</span></div></section>'
+        )
 
 
-def build(folder: Path, quarter: str, client: str, brand: str, mix: dict[str, str] | None = None) -> Path:
+def page_name(item: dict[str, Any]) -> str:
+    if item.get("title"):
+        return item["title"]
+    return urllib.parse.urlsplit(item["url"]).path.strip("/").split("/")[-1].replace("-", " ")
+
+
+def build(
+    folder: Path, quarter: str, client: str, brand: str, mix: dict[str, str] | None = None, config: dict[str, Any] | None = None
+) -> Path:
+    config = config or {}
     data = quarter_math.compute(folder, quarter, brand, mix)
+    soha, google, notion = data["soha"], data["google"], data["notion"]
+    more = quarter_math.soha_more(
+        folder, quarter, brand, mix or {}, config.get("compare_from") or config.get("mention_logic_from", "")
+    )
+    pages = quarter_math.google_more(folder, quarter, soha["domain"])
     prose = json.loads((folder / "prose.json").read_text(encoding="utf-8"))
     captures = json.loads((folder / "captures.json").read_text(encoding="utf-8"))
-    soha, google, notion = data["soha"], data["google"], data["notion"]
     start, _ = quarter_source.quarter_range(quarter)
     year, q = quarter[:4], quarter[-1]
-    base, last = soha["trend"][0], soha["trend"][-1]
-    slides: list[str] = []
-
-    # 1 표지
-    slides.append(
-        '<section class="slide cover"><div class="cover-in">'
-        f'<div class="kicker light">GEO QUARTERLY REVIEW</div><h1 data-edit>{esc(client)}<br>{year}년 {q}분기 리뷰</h1>'
-        f"{ed(prose['cover'], 'p', 'lead')}"
-        f"<dl><div><dt>집계 기간</dt><dd>{start:%Y.%m.%d} – {date.fromisoformat(last['date']):%Y.%m.%d}</dd></div>"
-        f"<div><dt>비교 기준</dt><dd>3분기 말({base['date'].replace('-', '.')}) 분석</dd></div>"
-        f"<div><dt>자료</dt><dd>Soha AI · Google Search Console · 콘텐츠 발행 기록</dd></div></dl>"
-        '</div><div class="cover-foot">LEADGEN LAB</div></section>'
-    )
-
-    # 2 한 장 요약
-    kpis = [
-        (
-            "질문 커버리지",
-            pct(base["coverage"]),
-            pct(last["coverage"]),
-            f"추적 질문 {last['questions']}개 중 {last['covered']}개에서 노출",
-        ),
-        (
-            "자사 인용 답변",
-            num(base["cited"]),
-            num(last["cited"]),
-            f"답변 {num(last['answers'])}건 중 홈페이지가 출처로 인용된 답변",
-        ),
-        ("인용된 자사 페이지", num(base["own_urls"]), num(last["own_urls"]), "AI 답변이 출처로 쓴 홈페이지 주소(중복 제외)"),
-        ("병원 이름이 나온 답변", num(base["mentions"]), num(last["mentions"]), "추천 후보·본문·출처 표시를 모두 포함"),
-    ]
-    cards = "".join(
-        f'<article class="kpi"><h3>{esc(name)}</h3><div class="pair"><span class="was">{esc(was)}</span>'
-        f'<span class="arrow">→</span><strong>{esc(now)}</strong></div><p>{esc(note)}</p></article>'
-        for name, was, now, note in kpis
-    )
-    gq, gp = google.get("quarter", {}), google.get("previous", {})
-    extra = (
-        f'<article class="kpi"><h3>4분기 발행 콘텐츠</h3><div class="pair"><strong>{notion["quarter_total"]}건</strong></div>'
-        f"<p>10–11월 발행분 · 6월 이후 누적 {notion['to_date']}건</p></article>"
-        f'<article class="kpi"><h3>검색 클릭(하루 평균)</h3><div class="pair"><span class="was">{num(gp.get("per_day"))}</span>'
-        f'<span class="arrow">→</span><strong class="down">{num(gq.get("per_day"))}</strong></div>'
-        f"<p>3분기 → 4분기({md(gq['to'])}까지) · 홈페이지 전체</p></article>"
-    )
-    bullets = "".join(f"<li data-edit>{esc(line)}</li>" for line in prose["summary"])
-    slides.append(
-        slide(
-            2,
-            "이번 분기 한눈에 보기",
-            f'<div class="kpis">{cards}{extra}</div><ul class="summary">{bullets}</ul>'
-            f'<p class="note">Soha AI 수치는 3분기 말({md(base["date"])})과 4분기 마지막 분석({md(last["date"])})을 비교했습니다.</p>',
-            "SUMMARY",
-        )
-    )
-
-    # 3 이번 분기 한 일
-    months = notion["months"]
-    labels = [f"{int(item['month'][5:])}월" for item in months]
-    series = [(kind, KIND_COLORS.get(kind, GREY), [item["counts"].get(kind, 0) for item in months]) for kind in notion["kinds"]]
-    legend = "".join(
-        f'<span><i style="background:{KIND_COLORS.get(kind, GREY)}"></i>{esc(kind)}</span>' for kind in notion["kinds"]
-    )
-    in_q = {index for index, item in enumerate(months) if item["month"] >= start.isoformat()[:7]}
-    chart = stacked_bars(labels, series, 760, 400, faded=set(range(len(months))) - in_q)
-    table = "".join(
-        f"<tr><th>{esc(kind)}</th><td>{notion['quarter'].get(kind, 0)}건</td></tr>"
-        for kind in notion["kinds"]
-        if notion["quarter"].get(kind)
-    )
-    slides.append(
-        slide(
-            3,
-            "이번 분기에 한 일 — 콘텐츠 발행",
-            f'<div class="split"><div class="chart"><div class="legend">{legend}</div>{chart}'
-            f'<p class="note">12월 발행분은 발행 완료 처리 전이라 아직 집계되지 않았습니다.</p></div>'
-            f'<div class="side"><h3>4분기 발행(10–11월)</h3><table class="mini">{table}'
-            f'<tr class="sum"><th>합계</th><td>{notion["quarter_total"]}건</td></tr></table>'
-            f"{ed(prose['work'])}</div></div>",
-            "WHAT WE DID",
-        )
-    )
-
-    # 4 회차별 추이
     trend = soha["trend"]
+    base, last = trend[0], trend[-1]
+    inside = trend[1:]
+    ko = quarter_math.ko
+    before_runs, inside_runs = len(more["runs_before"]), len(more["runs_inside"])
+    before_name = f"{date.fromisoformat(more['runs_before'][0]).month}월 {before_runs}회"
+    inside_name = f"{q}분기 {inside_runs}회"
+    soha_source = (
+        f"출처: Soha AI 응답 데이터. 회차마다 질문 {last['questions']}개를 AI 8개에 묻습니다(응답 {num(last['answers'])}개)."
+    )
+    deck = Deck(prose)
+
+    # 표지
+    today = date.today()
+    cover = (
+        f'<section class="slide cover"><div class="tagline">QUARTERLY REVIEW {year} {q}Q</div>'
+        f"<h1 data-edit>{esc(client)}\n{year} {q}분기 GEO·SEO 리뷰</h1>"
+        f'<div class="base"><span>리드젠랩 (LEADGEN LAB)</span><span>{today.year}. {today.month}.</span></div></section>'
+    )
+
+    # 한 장 요약
+    recs = lambda days: [more["kinds_by_run"][day].get("추천 목록", 0) for day in days]  # noqa: E731
+    rec_before, rec_inside = recs(more["runs_before"]), recs(more["runs_inside"])
+    rec_avg = (sum(rec_before) / len(rec_before), sum(rec_inside) / len(rec_inside))
+    gm = google["months"]
+    full = [item for item in gm if not item["partial"]]
+    base_month = next(item for item in gm if item["month"] == f"{base['date'][:7]}")
+    last_full = full[-1]
+    own_rank = next((item["rank"] for item in soha.get("domains", []) if item["own"]), None)
+    row1 = (
+        kpi(
+            "자사 도메인 인용 응답",
+            f"{num(base['cited'])} → {num(last['cited'])}건",
+            f"{md(base['date'])} → {md(last['date'])} 회차 · 응답 {num(last['answers'])}개 중",
+            dark=True,
+        )
+        + kpi(
+            "인용된 자사 페이지",
+            f"{num(base['own_urls'])} → {num(last['own_urls'])}개",
+            f"{md(base['date'])} → {md(last['date'])} 회차 · 중복 제외",
+        )
+        + kpi("추천 목록에 오른 응답", f"{rec_avg[0]:.1f} → {rec_avg[1]:.1f}건", f"회차 평균 · {before_name} → {inside_name}")
+        + kpi(
+            "구글 검색 클릭",
+            f"{num(base_month['clicks'])} → {num(last_full['clicks'])}회",
+            f"{month_label(base_month['month'])} → {month_label(last_full['month'])} · 홈페이지 전체",
+            size="mid",
+        )
+    )
+    row2 = (
+        kpi(f"{q}분기 콘텐츠 발행", f"{notion['quarter_total']}건", f"프로젝트 시작 이후 누적 {notion['to_date']}건", size="mid")
+        + kpi(
+            "질문 커버리지",
+            f"{pct(base['coverage'])} → {pct(last['coverage'])}",
+            f"질문 {last['questions']}개 중 {base['covered']}개 → {last['covered']}개",
+            size="mid",
+        )
+        + kpi(
+            "병원 도메인 인용 순위",
+            f"{len(soha.get('domains', []))}곳 중 {own_rank}위",
+            f"{md(soha['domains_date'])} 회차 · 비교 병원 도메인 기준",
+            size="mid",
+        )
+    )
+    deck.add(
+        "summary",
+        "한 장 요약",
+        f'<div class="row g4 hero">{row1}</div><div class="row g3 hero">{row2}</div>',
+        "출처: Soha AI 응답 데이터, Google Search Console, 콘텐츠 발행 기록. 지표 정의는 부록에 있습니다.",
+    )
+
+    # 이번 분기 한 일
+    months = notion["months"]
+    series = [(kind, KIND_COLORS.get(kind, GREY), [item["counts"].get(kind, 0) for item in months]) for kind in notion["kinds"]]
+    in_q = {index for index, item in enumerate(months) if item["month"] >= start.isoformat()[:7]}
+    chart = stacked([month_label(item["month"]) for item in months], series, 640, 330, faded=set(range(len(months))) - in_q)
+    steps = "".join(
+        f'<article class="card step"><div class="when">{esc(when)}</div><div><h3 data-edit>{esc(title)}</h3><p data-edit>{esc(text)}</p></div></article>'
+        for when, title, text in prose["work"]["steps"]
+    )
+    deck.add(
+        "work",
+        "이번 분기 한 일 · 콘텐츠 발행",
+        f'<div class="row g21"><div class="card">{legend([(kind, KIND_COLORS.get(kind, GREY)) for kind in notion["kinds"]], "월별 발행 건수 (흐린 막대는 이전 분기)")}{chart}</div>'
+        f'<div class="steps">{steps}</div></div>',
+        "출처: 콘텐츠 발행 기록. 발행 완료로 처리된 글만 셉니다.",
+    )
+
+    # 질문 커버리지
     run_labels = [md(item["date"]) for item in trend]
-    cited_chart = bar_chart(
-        run_labels,
-        [item["cited"] or 0 for item in trend],
+    cover_chart = line_chart(run_labels, [item["coverage"] for item in trend], 700, 320, 70, 100, "%")
+    missing = "".join(
+        f'<li>{esc(item["question"])} <span class="dim">{esc(item["category"])}</span></li>' for item in more["uncovered"]
+    )
+    deck.add(
+        "coverage",
+        "AI 답변 · 질문 커버리지",
+        f'<div class="row g21"><div class="card"><p class="cap">회차별 질문 커버리지 (%)</p>{cover_chart}</div>'
+        f'<div class="card"><p class="cap blue">{md(last["date"])} 회차에서 노출되지 않은 질문 {len(more["uncovered"])}개</p><ul class="plain">{missing}</ul></div></div>',
+        f"질문 커버리지: 질문 {last['questions']}개 중 AI 한 곳 이상에서 병원이 인용되거나 언급된 질문의 비율. {soha_source}",
+    )
+
+    # 자사 도메인 인용
+    cited_chart = combo(
+        run_labels, [item["cited"] or 0 for item in trend], [item["own_urls"] or 0 for item in trend], 760, 330, base={0}
+    )
+    cited_inside = [item["cited"] for item in inside]
+    peak_run = max(inside, key=lambda item: item["cited"])
+    above = sum(1 for value in cited_inside if value > base["cited"])
+    base_day, peak_day = md(base["date"]), md(peak_run["date"])
+    side = (
+        kpi(
+            f"{q}분기 회차 평균",
+            f"{sum(cited_inside) / len(cited_inside):.1f}건",
+            f"3분기 말({base_day}) {num(base['cited'])}건",
+            size="mid",
+        )
+        + kpi("가장 많았던 회차", f"{num(peak_run['cited'])}건", f"{peak_day} 회차", size="mid")
+        + kpi("3분기 말보다 많았던 회차", f"{inside_runs}회 중 {above}회", "", size="mid")
+    )
+    deck.add(
+        "citation",
+        "AI 답변 · 자사 도메인 인용",
+        f'<div class="row g31"><div class="card">{legend([("자사 도메인 인용 응답(건)", BLUE), ("인용된 자사 페이지(개)", NAVY)], dots={"인용된 자사 페이지(개)"})}{cited_chart}</div>'
+        f'<div class="col">{side}</div></div>',
+        f"자사 도메인 인용 응답: 답변 출처에 병원 홈페이지 주소가 들어간 응답 수. 인용된 자사 페이지는 같은 글을 하나로 묶어 셉니다. {soha_source}",
+    )
+
+    # 많이 인용된 글
+    top_rows = [
+        [
+            (f"<b>{index}</b>", "c"),
+            esc(page_name(item)),
+            (f"{esc(item['kind'])} · {month_label(item['month'])}" if item["month"] else '<span class="dim">-</span>', "c"),
+            (
+                f'<i class="minibar" style="width:{item["answers"] / more["top_pages"][0]["answers"] * 70:.0f}px"></i>{num(item["answers"])}',
+                "n",
+            ),
+            (f"{item['channels']}개", "c"),
+        ]
+        for index, item in enumerate(more["top_pages"], 1)
+    ]
+    share = more["published_answers"] / more["own_answers"] * 100
+    side = kpi(
+        "리드젠랩 발행 글을 인용한 응답",
+        f"{share:.1f}%",
+        f"자사 도메인 인용 응답 {num(more['own_answers'])}건 중 {num(more['published_answers'])}건",
+        dark=True,
+    ) + kpi(
+        f"{q}분기에 인용된 자사 페이지",
+        f"{num(more['cited_pages'])}개",
+        f"이 중 리드젠랩 발행 글 {num(more['cited_published_pages'])}개",
+        size="mid",
+    )
+    deck.add(
+        "pages",
+        "AI 답변 · 많이 인용된 글",
+        f'<div class="row g31">{table([("순위", "c"), "글", ("발행", "c"), ("인용 응답", "n"), ("인용한 AI", "c")], top_rows, "tight")}'
+        f'<div class="col">{side}</div></div>',
+        f"{q}분기 {inside_runs}회 합산. 인용 응답은 그 글이 출처에 들어간 응답 수, 인용한 AI 는 8개 중 그 글을 인용한 AI 수입니다. 발행 칸이 비어 있는 글은 발행 기록에서 주소를 찾지 못한 글입니다.",
+    )
+
+    # 병원 도메인 비교
+    domains = sorted(soha.get("domains", []), key=lambda item: -item["exposures"])[:8]
+    bars = hbars([(item["name"], item["exposures"], f"{num(item['exposures'])}건", item["own"]) for item in domains])
+    topic_rows = [
+        (
+            [
+                esc(t["name"]),
+                (num(t["answers"]), "n"),
+                (pct(t["rate"]), "n blue"),
+                (f"{esc(t['leader'] or '-')} {pct(t['leader_rate'])}", "n"),
+            ]
+        )
+        for t in sorted(soha.get("topics", []), key=lambda t: -t["answers"])
+    ]
+    topic_table = table(["질문 유형", ("응답", "n"), (esc(brand), "n"), ("비교 병원 중 1위", "n")], topic_rows)
+    side = kpi(domains[0]["name"], f"{num(domains[0]['exposures'])}건", "인용 응답 수 1위", dark=True, size="mid") + kpi(
+        domains[1]["name"], f"{num(domains[1]['exposures'])}건", "인용 응답 수 2위", size="mid"
+    )
+    deck.add(
+        "domains",
+        "AI 답변 · 병원 도메인 비교",
+        f'<div class="row g2"><div class="card"><p class="cap">AI 답변에 인용된 병원 도메인 (인용 응답 수 상위 8곳)</p>{bars}</div>'
+        f'<div class="col"><p class="cap" style="margin:0">질문 유형별 인용 비율</p>'
+        f'{topic_table}<div class="row g2">{side}</div></div></div>',
+        f"{md(soha['domains_date'])} 회차, 비교 병원 {len(soha.get('domains', []))}곳 기준. 질문 유형별 비율은 네이버 AI 2개를 뺀 6개 AI 의 응답 기준입니다. 출처: Soha AI.",
+    )
+
+    # 병원명 언급
+    kinds = quarter_math.KINDS
+    days = [*more["runs_before"], *more["runs_inside"]]
+    mention_chart = stacked(
+        [md(day) for day in days],
+        [(kind, MENTION_COLORS[kind], [more["kinds_by_run"][day].get(kind, 0) for day in days]) for kind in kinds],
+        800,
+        330,
+        split=(before_runs, before_name, inside_name),
+        inner="추천 목록",
+    )
+    kind_cards = "".join(
+        f'<article class="card kind"><i style="background:{MENTION_COLORS[kind]}"></i><div><h3>{kind}</h3><p>{esc(quarter_math.KIND_NOTE[kind])}</p></div></article>'
+        for kind in kinds
+    )
+    deck.add(
+        "mentions",
+        "AI 답변 · 병원명 언급",
+        f'<div class="row g31"><div class="card">{legend([(kind, MENTION_COLORS[kind]) for kind in kinds], "회차별 병원명 언급 응답 수")}{mention_chart}</div>'
+        f'<div class="col">{kind_cards}</div></div>',
+        f"병원명 언급: 응답 화면에 병원 이름이 보인 응답. 유형은 응답 원문에서 병원 이름이 나온 자리로 나눴습니다. {soha_source}",
+    )
+
+    # 언급 분석(마지막 회차)
+    by_channel = more["kinds_by_channel"]
+    rows = []
+    for name in quarter_math.CHANNELS:
+        now, was = by_channel[more["last"]].get(name, {}), by_channel[more["prev"]].get(name, {})
+        rows.append(
+            [
+                esc(ko(name)),
+                *[((num(now.get(kind)) if now.get(kind) else '<span class="dim">-</span>'), "n") for kind in kinds],
+                (num(sum(now.values())), "n b"),
+                (num(sum(was.values())), "n dim"),
+            ]
+        )
+    total_now, total_was = more["kinds_by_run"][more["last"]], more["kinds_by_run"][more["prev"]]
+    rows.append(
+        [
+            "__hl__",
+            "합계",
+            *[(num(total_now.get(kind, 0)), "n") for kind in kinds],
+            (num(sum(total_now.values())), "n blue"),
+            (num(sum(total_was.values())), "n"),
+        ]
+    )
+    three = [more["base"], more["prev"], more["last"]]
+    kind_rows = [[esc(kind), *[(num(more["kinds_by_run"][day].get(kind, 0)), "n") for day in three]] for kind in kinds]
+    kind_rows.append(["__hl__", "합계", *[(num(sum(more["kinds_by_run"][day].values())), "n") for day in three]])
+    last_day, prev_day = md(more["last"]), md(more["prev"])
+    detail = table(["AI", *[(kind, "n") for kind in kinds], (f"{last_day} 합계", "n"), (f"{prev_day} 합계", "n")], rows)
+    kind_table = table(["유형", *[(md(day), "n") for day in three]], kind_rows)
+    deck.add(
+        "mention_detail",
+        f"AI 답변 · 언급 분석 ({md(more['last'])} 회차)",
+        f'<div class="row g31">{detail}<div class="col"><p class="cap" style="margin:0">유형별 추이</p>{kind_table}</div></div>',
+        f"확인 필요: 다른 병원 정보가 섞였을 수 있어 성과로 세지 않은 응답. {soha_source}",
+    )
+
+    # 추천 질문
+    def places(cells: list[dict[str, Any]]) -> str:
+        if not cells:
+            return '<span class="dim">-</span>'
+        return ", ".join(esc(ko(cell["channel"])) + (f" <b>{cell['rank']}위</b>" if cell["rank"] else "") for cell in cells)
+
+    rec_rows = [
+        [
+            esc(row["question"]),
+            (places(row["base"]), ""),
+            (places(row["last"]), ""),
+            (f'<i class="minibar" style="width:{row["runs"] / inside_runs * 60:.0f}px"></i>{row["runs"]}회', "n"),
+        ]
+        for row in sorted(more["recommend_rows"], key=lambda row: -row["runs"])[:8]
+    ]
+    stats = more["recommend_stats"][more["last"]]
+    rec_table = table(
+        [("추천 질문", "w46"), f"{md(more['base'])} 회차", f"{last_day} 회차", (f"{q}분기 {inside_runs}회 중", "n")],
+        rec_rows,
+        "tight",
+    )
+    side = (
+        kpi(
+            "한 번 이상 추천 목록에 오른 질문",
+            f"{more['recommend_ever']} / {more['recommend_total']}개",
+            f"{q}분기 {inside_runs}회 기준",
+            dark=True,
+        )
+        + kpi("회차 평균 추천 응답", f"{rec_avg[0]:.1f} → {rec_avg[1]:.1f}건", f"{before_name} → {inside_name}", size="mid")
+        + kpi(
+            f"{last_day} 회차",
+            f"{stats['answers']}건 중 {stats['top3']}건이 3위 안",
+            f"1위 {stats['first']}건 · AI {stats['channels']}개 · 질문 {stats['questions']}개",
+            size="mid",
+        )
+    )
+    deck.add(
+        "recommend",
+        "AI 답변 · 추천 질문",
+        f'<div class="row g31">{rec_table}<div class="col">{side}</div></div>',
+        f"추천 질문: 병원이나 의료진을 추천해 달라는 질문 {more['recommend_total']}개. 순위는 응답에 나온 병원 중 몇 번째로 소개됐는지입니다. {soha_source}",
+    )
+
+    # 답변 사례
+    for item in captures:
+        deck.add(
+            "case",
+            "AI 답변 · 답변 사례",
+            case(folder, item),
+            f"Soha AI 프롬프트 상세 화면({item['date'].replace('-', '.')} 분석)을 그대로 캡처했습니다. 화면을 누르면 크게 볼 수 있습니다.",
+            strip=False,
+            text={"headline": item["headline"]},
+        )
+
+    # AI 채널별
+    def rate(item: dict[str, int] | None, field: str) -> float | None:
+        return item[field] / item["answers"] * 100 if item and item.get("answers") else None
+
+    channel_rows = []
+    for item in more["channel_quarters"]:
+        was, now = rate(item["before"], "exposed"), rate(item["after"], "exposed")
+        delta = (now or 0) - (was or 0)
+        channel_rows.append(
+            [
+                esc(ko(item["channel"])),
+                (pct(was), "n dim"),
+                (f'<i class="minibar" style="width:{(now or 0) * 1.1:.0f}px"></i>{pct(now)}', "n b"),
+                (f"{'+' if delta > 0 else ''}{delta:.1f}%p", "n " + ("blue" if delta > 0 else "down")),
+                (pct(rate(item["before"], "mentioned")), "n dim"),
+                (pct(rate(item["after"], "mentioned")), "n"),
+                (spark(more["channel_cited_runs"][item["channel"]]), "c"),
+            ]
+        )
+    totals = more["channel_totals"]
+    t_was, t_now = rate(totals["before"], "exposed"), rate(totals["after"], "exposed")
+    channel_rows.append(
+        [
+            "__hl__",
+            "전체",
+            (pct(t_was), "n"),
+            (pct(t_now), "n blue"),
+            (f"{t_now - t_was:+.1f}%p", "n"),
+            (pct(rate(totals["before"], "mentioned")), "n"),
+            (pct(rate(totals["after"], "mentioned")), "n"),
+            "",
+        ]
+    )
+    deck.add(
+        "channels",
+        "AI 답변 · AI 채널별",
+        table(
+            [
+                "AI",
+                (f"노출률 {before_name}", "n"),
+                (inside_name, "n"),
+                ("변화", "n"),
+                (f"언급률 {before_name}", "n"),
+                (inside_name, "n"),
+                (f"회차별 자사 인용 응답 ({md(more['run_days'][0])} → {md(more['run_days'][-1])})", "c"),
+            ],
+            channel_rows,
+        ),
+        f"노출률: 그 AI 의 응답 중 병원이 인용되거나 언급된 응답의 비율. 언급률: 병원명이 보인 응답의 비율. {before_name}와 {inside_name}는 같은 질문 {last['questions']}개 기준입니다. 출처: Soha AI.",
+    )
+
+    # 구글 검색
+    search_chart = combo(
+        [month_label(item["month"], True) for item in gm],
+        [item["clicks"] for item in gm],
+        [item["impressions"] for item in gm],
+        800,
+        330,
+        line_text=man,
+        faded={index for index, item in enumerate(gm) if item["partial"]},
+    )
+    gq, gp = google["quarter"], google["previous"]
+    partial = next((item for item in gm if item["partial"]), None)
+    year_ago = {item["month"]: item["clicks"] for item in gm}
+    full_q = [item for item in gm if item["month"] >= start.isoformat()[:7] and not item["partial"]]
+    now_sum = sum(item["clicks"] for item in full_q)
+    ago_sum = sum(year_ago.get(f"{int(item['month'][:4]) - 1}{item['month'][4:]}", 0) for item in full_q)
+    span = f"{int(full_q[0]['month'][5:])}~{int(full_q[-1]['month'][5:])}월"
+    cards = kpi(
+        "하루 평균 클릭", f"{num(gp['per_day'])} → {num(gq['per_day'])}회", f"3분기 → {q}분기({md(gq['to'])}까지)", size="mid"
+    )
+    cards += kpi(
+        f"{span} 클릭",
+        f"{num(now_sum)}회",
+        f"전년 같은 기간 {num(ago_sum)}회의 {now_sum / ago_sum:.1f}배" if ago_sum else "",
+        size="mid",
+    )
+    if partial:
+        day_count = date.fromisoformat(google["last_day"]).day
+        cards += kpi(
+            f"{month_label(partial['month'])} ({md(google['last_day'])}까지)",
+            f"{num(partial['clicks'])}회",
+            f"하루 평균 {partial['clicks'] / day_count:.0f}회",
+            size="mid",
+        )
+    deck.add(
+        "search",
+        "구글 검색(SEO) · 클릭과 노출",
+        f'<div class="row g31"><div class="card">{legend([("클릭(회)", BLUE), ("노출(회)", NAVY)], "월별 · 흐린 막대는 집계 중인 달", dots={"노출(회)"})}{search_chart}</div><div class="col">{cards}</div></div>',
+        f"출처: Google Search Console, 홈페이지 전체({esc(google['property'].replace('sc-domain:', ''))}) 웹 검색 기준. {google['last_day'].replace('-', '.')}까지 집계.",
+    )
+
+    # 검색어 구성
+    recent = [item for item in gm if item["month"] >= notion["start"][:7]] if notion.get("start") else gm[-7:]
+    query_chart = stacked(
+        [month_label(item["month"]) for item in recent],
+        [
+            ("비브랜드 검색어", BLUE, [item["nonbrand"] for item in recent]),
+            ("병원명 검색어", NAVY, [item["brand"] for item in recent]),
+            ("검색어 비공개", "#cfd4e6", [max(0, item["clicks"] - item["brand"] - item["nonbrand"]) for item in recent]),
+        ],
         560,
         330,
-        {len(trend) - 1, max(range(len(trend)), key=lambda i: trend[i]["cited"] or 0)},
+        faded={index for index, item in enumerate(recent) if item["partial"]},
+        inner="비브랜드 검색어",
     )
-    cover_chart = line_chart(run_labels, [item["coverage"] for item in trend], 560, 330, 70, 100, "%")
-    slides.append(
-        slide(
-            4,
-            "AI 답변 노출 추이 — 분석 회차별",
-            f'<div class="two"><div class="panel"><h3>자사 인용 답변 수</h3><p class="sub">회차마다 답변 {num(last["answers"])}건 중 홈페이지가 인용된 답변</p>{cited_chart}</div>'
-            f'<div class="panel"><h3>질문 커버리지</h3><p class="sub">추적 질문 {last["questions"]}개 중 한 채널 이상에서 노출된 비율</p>{cover_chart}</div></div>'
-            f"{ed(prose['trend'], 'p', 'takeaway')}",
-            "TREND",
-        )
-    )
-
-    # 5 도메인 순위·질문 유형
-    rows = "".join(
-        f'<tr class="{"own" if item["own"] else ""}"><td>{item["rank"]}</td><td>{esc(item["name"])}</td>'
-        f"<td>{num(item['urls'])}</td><td>{num(item['exposures'])}</td></tr>"
-        for item in soha.get("domains", [])[:8]
-    )
-    standing = {"ahead": "앞섬", "even": "비슷", "behind": "뒤처짐"}
-    topic_rows = "".join(
-        f"<tr><td>{esc(t['name'])}</td><td>{t['answers']}</td><td><b>{pct(t['rate'])}</b></td>"
-        f"<td>{esc(t['leader'] or '–')} {pct(t['leader_rate'])}</td><td>{standing.get(t['standing'], '–')}</td></tr>"
-        for t in sorted(soha.get("topics", []), key=lambda t: -t["answers"])
-    )
-    slides.append(
-        slide(
-            5,
-            "병원 도메인 인용 — 비교 병원 중 1위",
-            f'<div class="two"><div class="panel"><h3>AI 답변에 인용된 병원 도메인</h3><p class="sub">{md(soha["domains_date"])} 분석 · 비교 병원 17곳</p>'
-            f'<table class="data"><thead><tr><th>순위</th><th>병원</th><th>인용 주소</th><th>인용 횟수</th></tr></thead><tbody>{rows}</tbody></table></div>'
-            f'<div class="panel"><h3>질문 유형별 자사 인용 비율</h3><p class="sub">네이버 AI 를 뺀 6개 채널 · 비교 병원 중 1위와 비교</p>'
-            f'<table class="data"><thead><tr><th>유형</th><th>답변</th><th>참포도</th><th>비교 1위</th><th></th></tr></thead><tbody>{topic_rows}</tbody></table></div></div>'
-            f"{ed(prose['domains'], 'p', 'takeaway')}",
-            "CITATION",
-        )
-    )
-
-    # 6 채널별 비교
-    peak = max(max(item["before"]["cited"], item["after"]["cited"]) for item in soha["channels"]) or 1
-    channel_rows = []
-    for item in soha["channels"]:
-        was, now = item["before"]["cited"], item["after"]["cited"]
-        delta = now - was
-        sign = "up" if delta > 0 else "down" if delta < 0 else ""
-        channel_rows.append(
-            f'<div class="crow"><span class="cname">{esc(item["channel"])}</span><div class="cbars">'
-            f'<i class="was" style="width:{was / peak * 100:.1f}%"></i><i class="now" style="width:{now / peak * 100:.1f}%"></i></div>'
-            f'<span class="cval">{was} → <b>{now}</b></span><span class="delta {sign}">{"+" if delta > 0 else ""}{delta}</span></div>'
-        )
-    slides.append(
-        slide(
-            6,
-            "AI 채널별 자사 인용 답변",
-            f'<div class="legend"><span><i style="background:{GREY}"></i>3분기 말 {md(base["date"])}</span>'
-            f'<span><i style="background:{TEAL}"></i>4분기 {md(last["date"])}</span><span class="muted">채널마다 질문 {last["questions"]}개 기준</span></div>'
-            f'<div class="channels">{"".join(channel_rows)}</div>{ed(prose["channels"], "p", "takeaway")}',
-            "CHANNELS",
-        )
-    )
-
-    # 7 언급 유형
-    mentions = soha["mentions"]
-    kind_cards = "".join(
-        f'<article class="kind"><i style="background:{MENTION_COLORS[k]}"></i><h3>{k}</h3>'
-        f"<strong>{mentions['by_kind'].get(k, 0)}건</strong><p>{quarter_math.KIND_NOTE[k]}</p>"
-        f'<span class="muted">3분기 말 {mentions["base_by_kind"].get(k, 0)}건</span></article>'
-        for k in quarter_math.KINDS
-    )
-    matrix_rows = []
-    total_peak = max(sum(v.values()) for v in mentions["matrix"].values())
-    for channel in quarter_math.CHANNELS:
-        counts = mentions["matrix"].get(channel, {})
-        total = sum(counts.values())
-        segs = "".join(
-            f'<i style="width:{counts.get(k, 0) / total_peak * 100:.1f}%;background:{MENTION_COLORS[k]}"></i>'
-            for k in quarter_math.KINDS
-            if counts.get(k)
-        )
-        matrix_rows.append(
-            f'<div class="crow"><span class="cname">{esc(channel)}</span><div class="stack">{segs}</div>'
-            f'<span class="cval"><b>{total}</b>건</span></div>'
-        )
-    slides.append(
-        slide(
-            7,
-            f"병원 이름이 나온 답변 {mentions['total']}건, 어떻게 나왔나",
-            f'<div class="two wide-left"><div class="panel"><h3>채널별 언급 유형</h3><p class="sub">{md(last["date"])} 분석 · 답변 원문을 하나씩 확인해 분류</p>'
-            f'<div class="channels compact">{"".join(matrix_rows)}</div></div><div class="kinds">{kind_cards}</div></div>'
-            f"{ed(prose['mentions'], 'p', 'takeaway')}",
-            "MENTIONS",
-        )
-    )
-
-    # 8 추천 질문
-    rec = soha["recommend"]
-    grouped: dict[str, list[dict[str, Any]]] = {}
-    for item in rec["items"]:
-        if not item["mix"]:
-            grouped.setdefault(item["question"], []).append(item)
-    rec_rows = "".join(
-        f"<tr><td>{esc(question)}</td><td>{', '.join(esc(i['channel']) + (f' <b>{i["rank"]}위</b>' if i['rank'] else '') for i in items)}</td></tr>"
-        for question, items in grouped.items()
-    )
-    slides.append(
-        slide(
-            8,
-            "추천 질문에서 후보로 제시된 참포도나무병원",
-            f'<div class="split"><div class="panel"><h3>병원 이름이 추천 후보로 나온 질문</h3><p class="sub">{md(last["date"])} 분석 · 채널과 답변 속 등장 순서</p>'
-            f'<table class="data rec"><thead><tr><th>질문</th><th>채널 · 순서</th></tr></thead><tbody>{rec_rows}</tbody></table></div>'
-            f'<div class="side"><div class="big"><strong>{rec["named_questions"]}</strong><span>/ {rec["questions"]}개</span></div>'
-            f'<p class="muted">추천 질문 중 후보로 제시된 질문 수 · 3분기 말 {rec["base_named_questions"]}개</p>{ed(prose["recommend"])}</div></div>',
-            "RECOMMENDATIONS",
-        )
-    )
-
-    # 답변 사례(소하 화면 캡처)
-    number = 9
-    for item in captures:
-        slides.append(slide(number, item["title"], case(folder, item), "ANSWER CASES"))
-        number += 1
-
-    # 검색 추이
-    gm = google["months"]
-    labels = [f"{item['month'][2:4]}.{item['month'][5:]}" for item in gm]
-    other = [max(0, item["clicks"] - item["brand"] - item["nonbrand"]) for item in gm]
-    series = [
-        ("일반 검색어", TEAL, [item["nonbrand"] for item in gm]),
-        ("병원 이름 검색어", "#c08a3e", [item["brand"] for item in gm]),
-        ("검색어 비공개", "#c7cdd6", other),
+    query_rows = [
+        [esc(item["query"]), (num(item["clicks"]), "n b"), (num(item["impressions"]), "n"), (f"{item['position']:.1f}", "n")]
+        for item in google["queries"][:9]
     ]
-    partial = {index for index, item in enumerate(gm) if item["partial"]}
-    chart = stacked_bars(labels, series, 1160, 380, faded=partial)
-    legend = "".join(f'<span><i style="background:{color}"></i>{name}</span>' for name, color, _ in series)
-    slides.append(
-        slide(
-            number,
-            "구글 검색 클릭 추이 — 홈페이지 전체",
-            f'<div class="legend">{legend}<span class="muted">월별 클릭 · 12월은 {md(google["last_day"])}까지(흐리게 표시)</span></div>'
-            f'<div class="chart">{chart}</div>{ed(prose["search"], "p", "takeaway")}',
-            "SEARCH",
-        )
+    deck.add(
+        "queries",
+        "구글 검색(SEO) · 검색어 구성",
+        f'<div class="row g2"><div class="card">{legend([("비브랜드 검색어", BLUE), ("병원명 검색어", NAVY), ("검색어 비공개", "#cfd4e6")], "월별 클릭")}{query_chart}</div>'
+        f'<div class="col"><p class="cap" style="margin:0">{q}분기 클릭 상위 비브랜드 검색어</p>{table(["검색어", ("클릭", "n"), ("노출", "n"), ("평균 순위", "n")], query_rows, "tight")}</div></div>',
+        "병원명 검색어: 병원 이름이 들어간 검색어. 검색어 비공개: Google 이 검색어를 공개하지 않는 클릭. 출처: Google Search Console.",
     )
-    number += 1
 
-    page_rows = "".join(
-        f"<tr><td>{esc(item['name'])}</td><td>{num(item['clicks'])}</td><td>{item['position']:.1f}</td></tr>"
-        for item in google["pages"][:8]
+    # 클릭이 줄어든 글
+    groups = pages["groups"]
+    group_chart = stacked(
+        [month_label(item["month"]) for item in groups],
+        [
+            ("그 밖의 기존 페이지", SKY, [item["rest"] for item in groups]),
+            ("리드젠랩 발행 글", BLUE, [item["ours"] for item in groups]),
+        ],
+        480,
+        330,
+        faded={index for index, item in enumerate(groups) if partial and item["month"] == partial["month"]},
+        inner="리드젠랩 발행 글",
     )
-    query_rows = "".join(
-        f"<tr><td>{esc(item['query'])}</td><td>{num(item['clicks'])}</td><td>{item['position']:.1f}</td></tr>"
-        for item in google["queries"][:8]
+    first_m, second_m = pages["compare"]["from"], pages["compare"]["to"]
+    decline_rows = [
+        [
+            (esc(item["name"]) + (' <span class="tag ours">발행 글</span>' if item["ours"] else ""), ""),
+            (num(item["before"]), "n dim"),
+            (num(item["after"]), "n b"),
+            (f"{item['after'] - item['before']:+,}", "n down"),
+            (f"{item['before_position']:.1f} → {item['after_position']:.1f}" if item["after_position"] else "-", "n"),
+        ]
+        for item in pages["decliners"]
+    ]
+    deck.add(
+        "decline",
+        "구글 검색(SEO) · 클릭이 줄어든 글",
+        f'<div class="row g12"><div class="card">{legend([("리드젠랩 발행 글", BLUE), ("그 밖의 기존 페이지", SKY)], "월별 클릭")}{group_chart}</div>'
+        f'<div class="col"><p class="cap" style="margin:0">{month_label(first_m)} 대비 {month_label(second_m)} 클릭이 많이 줄어든 글</p>'
+        f"{table(['글', (month_label(first_m), 'n'), (month_label(second_m), 'n'), ('증감', 'n'), ('평균 순위', 'n')], decline_rows, 'tight')}</div></div>",
+        f"리드젠랩 발행 글: 발행 기록에 주소가 있는 홈페이지 글 {pages['published_urls']}개. 글 단위 합계라 전체 클릭과 조금 다를 수 있습니다. 출처: Google Search Console.",
     )
-    slides.append(
-        slide(
-            number,
-            "4분기 검색 유입이 많은 글과 검색어",
-            f'<div class="two"><div class="panel"><h3>클릭이 많은 글</h3><p class="sub">{start:%m.%d} – {md(google["last_day"])}</p>'
-            f'<table class="data"><thead><tr><th>글</th><th>클릭</th><th>평균 순위</th></tr></thead><tbody>{page_rows}</tbody></table></div>'
-            f'<div class="panel"><h3>클릭이 많은 일반 검색어</h3><p class="sub">병원 이름이 들어간 검색어 제외</p>'
-            f'<table class="data"><thead><tr><th>검색어</th><th>클릭</th><th>평균 순위</th></tr></thead><tbody>{query_rows}</tbody></table></div></div>'
-            f"{ed(prose['queries'], 'p', 'takeaway')}",
-            "SEARCH",
-        )
-    )
-    number += 1
 
-    # 돌아보기 + 다음 분기
+    # 콘텐츠 검색 성과
+    ours_rows = [
+        [
+            esc(item["title"]),
+            (f"{esc(item['kind'])} · {month_label(item['month'])}", "c"),
+            (num(item["clicks"]), "n b"),
+            (num(item["impressions"]), "n"),
+            (f"{item['clicks'] / item['impressions'] * 100:.1f}%", "n"),
+            (f"{item['position']:.1f}", "n"),
+        ]
+        for item in pages["ours_top"]
+    ]
+    q_groups = [item for item in groups if item["month"] >= start.isoformat()[:7]]
+    before_group = next(item for item in groups if item["month"] == first_m)
+    after_group = next(item for item in groups if item["month"] == second_m)
+    ours_table = table(
+        ["글", ("발행", "c"), ("클릭", "n"), ("노출", "n"), ("클릭률", "n"), ("평균 순위", "n")], ours_rows, "tight"
+    )
+    ours_clicks, ours_shown = sum(item["ours"] for item in q_groups), sum(item["ours_impressions"] for item in q_groups)
+    span_months = f"{month_label(first_m)} → {month_label(second_m)}"
+    side = (
+        kpi(
+            f"{q}분기 발행 글 클릭",
+            f"{num(ours_clicks)}회",
+            f"노출 {man(ours_shown)} 회 · {md(google['last_day'])}까지",
+            dark=True,
+        )
+        + kpi(
+            "발행 글 월 노출",
+            f"{man(before_group['ours_impressions'])} → {man(after_group['ours_impressions'])}",
+            span_months,
+            size="mid",
+        )
+        + kpi("발행 글 월 클릭", f"{num(before_group['ours'])} → {num(after_group['ours'])}회", span_months, size="mid")
+    )
+    deck.add(
+        "content",
+        "콘텐츠 · 발행 글 검색 성과",
+        f'<div class="row g31">{ours_table}<div class="col">{side}</div></div>',
+        f"{q}분기({start.month}/1~{md(google['last_day'])}) 클릭 상위 발행 글. 네이버 발행분은 Google 검색 집계에 들어가지 않습니다. 출처: Google Search Console.",
+    )
+
+    # 돌아보기
+    review = prose["review"]
+
+    def column(title: str, items: list[str]) -> str:
+        return f"<h3 data-edit>{esc(title)}</h3><ul>" + "".join(f"<li data-edit>{esc(item)}</li>" for item in items) + "</ul>"
+
+    deck.add(
+        "review",
+        f"{q}분기 돌아보기",
+        f'<div class="versus"><article class="card">{column(review["good_title"], review["good"])}</article><div class="arrow">→</div>'
+        f'<article class="card dark">{column(review["gap_title"], review["gap"])}</article></div>',
+    )
+
     ny, nq = (int(year) + 1, 1) if q == "4" else (int(year), int(q) + 1)
-    plans = "".join(
-        f"<article><h3 data-edit>{esc(title)}</h3><p data-edit>{esc(body)}</p>"
-        f'<p class="metric"><span>확인할 지표</span><b data-edit>{esc(metric)}</b></p></article>'
-        for title, body, metric in prose["plans"]
+    deck.add("direction", f"{nq}분기 운영 방향", numbered(prose["direction"]["items"]))
+    deck.add(
+        "goals",
+        f"{nq}분기 목표 (제안)",
+        table(
+            ["지표", f"{q}분기 기준", f"{nq}분기 목표", "확인 방법"],
+            [
+                [
+                    (f"<b data-edit>{esc(a)}</b>", ""),
+                    (f"<span data-edit>{esc(b)}</span>", ""),
+                    (f"<span data-edit>{esc(c)}</span>", "blue"),
+                    (f"<span data-edit>{esc(d)}</span>", "dim"),
+                ]
+                for a, b, c, d in prose["goals"]["rows"]
+            ],
+            "roomy",
+        ),
     )
-    slides.append(
-        slide(
-            number,
-            f"분기 돌아보기와 {ny}년 {nq}분기 계획",
-            f'<div class="review"><article class="good"><h3>잘된 점</h3>{ed(prose["good"])}</article>'
-            f'<article class="gap"><h3>보완할 점</h3>{ed(prose["gap"])}</article></div>'
-            f'<div class="plans">{plans}</div>',
-            "NEXT QUARTER",
-        )
-    )
-    number += 1
 
-    notes = [
-        f"Soha AI: 추적 질문 {last['questions']}개를 8개 AI 채널에 묻는 정기 분석입니다. 3분기 말({base['date']})과 4분기 마지막 분석({last['date']})을 비교했고, 회차별 추이는 4분기 모든 분석 회차입니다.",
-        "인용된 자사 페이지는 답변 출처에 나온 홈페이지 주소를 같은 페이지끼리 묶어 센 값이라, Soha AI 화면의 주소 수와 다를 수 있습니다.",
-        "언급 유형은 병원 이름이 나온 답변의 원문을 확인해 나눴습니다. 추천 목록은 추천 질문, 본문 참고는 그 밖의 질문에서 본문에 이름이 나온 경우입니다.",
-        f"질문 유형별 비교는 Soha AI 경쟁사 비교 기준(네이버 AI 제외)입니다. 도메인 순위는 {soha['domains_date']} 분석 기준입니다.",
-        f"검색 수치는 Google Search Console 홈페이지 전체 속성 기준이며 {google['last_day']}까지 집계했습니다. 검색어가 공개되지 않는 클릭은 일반·병원 이름 검색어에 포함되지 않습니다.",
-        "콘텐츠 발행 수는 발행 완료로 처리된 글만 셉니다.",
+    # 실행 계획
+    plan_months = [f"{ny}년 {(nq - 1) * 3 + offset}월" for offset in (1, 2, 3)]
+    lanes = "".join(
+        f'<div class="what"><b>{index:02d}</b><span data-edit>{esc(name)}</span></div><div class="lane"><i style="left:{first / 3 * 100:.1f}%;width:{(second - first) / 3 * 100:.1f}%;background:{BLUE if index % 2 else SKY}"></i></div>'
+        for index, (name, first, second) in enumerate(prose["plan"]["rows"], 1)
+    )
+    deck.add(
+        "plan",
+        f"{nq}분기 실행 계획",
+        f'<div class="gantt"><div></div>{"".join(f"<div class=mh>{esc(name)}</div>" for name in plan_months)}{lanes}</div>',
+    )
+    deck.add("discuss", "오늘 논의할 것", numbered(prose["discuss"]["items"]))
+
+    # 부록
+    history = table(
+        ["시점", "바뀐 내용", "비교할 때"],
+        [[esc(when.replace("-", ".")), esc(what), esc(how)] for when, what, how in config.get("history", [])],
+        "tight",
+    )
+    definitions = [
+        ("질문 커버리지", f"추적 질문 {last['questions']}개 중 AI 한 곳 이상에서 병원이 인용되거나 언급된 질문의 비율"),
+        ("자사 도메인 인용 응답", "답변 출처에 병원 홈페이지 주소가 들어간 응답 수"),
+        ("인용된 자사 페이지", "출처에 나온 홈페이지 주소를 같은 글끼리 묶어 센 수. Soha AI 화면의 주소 수와 다를 수 있음"),
+        ("병원명 언급", "응답 화면에 병원 이름이 보인 응답. 추천 목록, 본문 참고, 출처 표기로 나눠 봄"),
+        ("노출률 · 언급률", "그 AI 의 응답 중 병원이 인용되거나 언급된 응답의 비율 · 병원명이 보인 응답의 비율"),
+        ("회차", f"질문 {last['questions']}개를 AI 8개에 한 번씩 묻는 Soha AI 정기 분석 1회"),
+        ("비브랜드 검색어", "병원 이름이 들어가지 않은 검색어"),
     ]
-    slides.append(
-        slide(number, "집계 기준", '<ul class="notes">' + "".join(f"<li>{esc(n)}</li>" for n in notes) + "</ul>", "APPENDIX")
+    rows = "".join(f"<tr><td class=b>{esc(name)}</td><td>{esc(text)}</td></tr>" for name, text in definitions)
+    deck.add(
+        "appendix",
+        "부록 · 측정 기준",
+        f'<div class="row g12"><div class="col"><p class="cap" style="margin:0">측정 조건 변경 이력</p>{history}</div>'
+        f'<div class="col"><p class="cap" style="margin:0">지표 정의</p><table class="tight"><tbody>{rows}</tbody></table></div></div>',
+        f"비교 기준: Soha AI 는 3분기 말({base['date'].replace('-', '.')}) 회차와 {q}분기 마지막 회차({last['date'].replace('-', '.')}), 합산 비교는 {before_name}와 {inside_name}. 검색은 {google['last_day'].replace('-', '.')}까지.",
     )
 
     template = (Path(__file__).resolve().parents[2] / "web" / "quarter.html").read_text(encoding="utf-8")
-    title = f"{client} {year}년 {q}분기 GEO 리뷰"
+    title = f"{client} {year}년 {q}분기 GEO·SEO 리뷰"
     out = (
         template.replace("{{TITLE}}", esc(title))
-        .replace("{{SLIDES}}", "\n".join(slides))
+        .replace("{{SLIDES}}", "\n".join([cover, *deck.slides]))
         .replace("{{FILENAME}}", json.dumps(title, ensure_ascii=False))
     )
     path = folder / f"{title} (초안).html"
@@ -510,11 +908,9 @@ def build(folder: Path, quarter: str, client: str, brand: str, mix: dict[str, st
 if __name__ == "__main__":  # pragma: no cover - 수동 실행용
     import sys
 
-    from . import workspace  # noqa: F401
-
     name, period, brand_name = sys.argv[1], sys.argv[2], sys.argv[3]
-    config = json.loads((Path(__file__).resolve().parents[2] / "clients.json").read_text(encoding="utf-8")).get(name, {})
-    mixups = config.get("mixups") or {}
+    settings = json.loads((Path(__file__).resolve().parents[2] / "clients.json").read_text(encoding="utf-8")).get(name, {})
+    mixups = settings.get("mixups") or {}
     print(
         build(
             quarter_source.folder(name, period),
@@ -522,5 +918,6 @@ if __name__ == "__main__":  # pragma: no cover - 수동 실행용
             name,
             brand_name,
             {"text": mixups.get("text", ""), "sources": mixups.get("sources", "")},
+            settings.get("quarter") or {},
         )
     )
