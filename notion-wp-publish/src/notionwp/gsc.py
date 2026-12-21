@@ -542,14 +542,26 @@ class Console:
         text = ""
         while time.time() < deadline:
             page.wait_for_timeout(3000)
-            text = self.body()
+            # 결과는 대화상자에 뜹니다. 페이지 본문 전체를 보면 검사 결과 화면 어딘가의
+            # '문제가 발생했습니다' 같은 문구를 요청 실패로 잘못 읽을 수 있어 대화상자를 먼저 봅니다.
+            text = self.dialog_text() or self.body()
             if has_any(text, REQUESTED):
                 return RequestResult("requested", "색인 생성 요청됨", self._close_dialog("requested"))
             if has_any(text, QUOTA):
                 return RequestResult("quota", "할당량 초과", self._close_dialog("quota"))
             if has_any(text, TRANSIENT):
-                return RequestResult("transient", "문제가 발생했습니다", self._close_dialog("transient"))
+                # 구글이 띄운 문구를 그대로 남깁니다(실행 로그에서 원인을 가늠하도록).
+                said = " ".join(text.split())[:160]
+                return RequestResult("transient", f"구글 응답: {said}", self._close_dialog("transient"))
         return RequestResult("error", "요청 결과를 확인하지 못함 (시간 초과)", self.shot("request-timeout"))
+
+    def dialog_text(self) -> str:
+        """지금 떠 있는 대화상자의 글. 없으면 빈 문자열."""
+        try:
+            boxes = self.page.locator('[role="dialog"]:visible, [role="alertdialog"]:visible')
+            return "\n".join(boxes.all_inner_texts()).strip()
+        except Exception:  # noqa: BLE001
+            return ""
 
     def _close_dialog(self, name: str) -> str:
         shot = self.shot(name)

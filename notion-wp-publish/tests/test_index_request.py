@@ -401,6 +401,47 @@ def test_unreadable_screen_becomes_error_after_three_runs(tmp_path):
     assert notion.status("a") == "오류"
 
 
+def test_request_step_transient_accumulates_across_runs(tmp_path):
+    # 대세(2026-12): URL 검사는 되는데 '색인 생성 요청'에서 매번 '문제가 발생했습니다'.
+    # 예전에는 검사 성공 때 횟수를 지워 매 회차 1/3 으로만 찍혔습니다.
+    notion = FakeNotion([_row("a", "https://clearseouleye.com/1")])
+    script = {
+        "props": {("growth", "sc-domain:clearseouleye.com"): "not_indexed"},
+        "requests": {"growth": ["transient"] * 10},
+    }
+    notes = []
+    for n in range(3):
+        runner, _, _ = make_runner(tmp_path, notion, script)
+        out = runner.run()
+        notes.append(out[0].note)
+    assert "(1/3)" in notes[0] and "(2/3)" in notes[1]
+    assert "색인 생성 요청 단계" in notes[0]
+    assert out[0].result == ir.ERROR
+    assert notion.status("a") == "오류"
+
+
+def test_flaky_count_clears_after_success(tmp_path):
+    notion = FakeNotion([_row("a", "https://clearseouleye.com/1")])
+    bad = {"props": {("growth", "sc-domain:clearseouleye.com"): "not_indexed"},
+           "requests": {"growth": ["transient"] * 10}}
+    runner, _, _ = make_runner(tmp_path, notion, bad)
+    runner.run()
+    good = {"props": {("growth", "sc-domain:clearseouleye.com"): "not_indexed"},
+            "requests": {"growth": ["requested"]}}
+    runner, _, _ = make_runner(tmp_path, notion, good)
+    assert runner.run()[0].result == ir.DONE_REQUESTED
+    assert runner.state.data["flaky"] == {}
+
+
+def test_runlog_attaches_error_screens(tmp_path):
+    shot = tmp_path / "x.png"
+    shot.write_bytes(b"png")
+    notion = FakeNotion([])
+    blocks = ir.shot_blocks(notion, [("대세 · url — 일시 오류", str(shot)), ("없음", str(tmp_path / "no.png"))])
+    assert [b["type"] for b in blocks] == ["heading_3", "image"]
+    assert blocks[1]["image"]["file_upload"]["id"] == "up1"
+
+
 def test_empty_run_summary(tmp_path):
     notion = FakeNotion([_row("a", "https://clearseouleye.com/1", index="완료")])
     runner, _, _ = make_runner(tmp_path, notion, {})

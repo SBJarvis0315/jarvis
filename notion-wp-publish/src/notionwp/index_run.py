@@ -218,6 +218,8 @@ class Outcome:
     result: str
     note: str = ""
     warnings: list[str] = field(default_factory=list)
+    #: 일시 오류일 때 서치콘솔 화면. 실행 로그에 붙여 서버 밖에서도 어디서 멈췄는지 보게 합니다.
+    shot: str = ""
 
     @property
     def done(self) -> bool:
@@ -483,8 +485,10 @@ class Runner:
             break
 
         if inspection.state not in ("indexed", "not_indexed"):
-            return self.flaky(row, kind, inspection)
-        self.state.clear_flaky(row.page_id, row.url)
+            return self.flaky(row, kind, inspection, "URL 검사")
+        # 일시 오류 횟수는 여기서 지우지 않습니다. URL 검사는 되는데 '색인 생성 요청' 단계에서 계속
+        # 막히는 경우(대세, 2026-12)에 매 회차 1/3 으로만 찍혀 횟수가 쌓이지 않았습니다.
+        # 요청이 끝나거나(완료·이미 색인·할당량) 할 때만 run() 에서 지웁니다.
 
         email = ACCOUNTS[key]
         if inspection.state == "indexed" and not reverted:
@@ -546,7 +550,7 @@ class Runner:
                 log.warning("[%s] %d개 URL 연속 할당량 초과 — 이번 회차는 이 계정을 멈춥니다", email, QUOTA_STOP)
                 self.stopped.add(key)
             return self.limited(row, kind, key, last.screenshot, "할당량 초과 — 3번 시도 후 다음 회차에 다시 요청")
-        return self.flaky(row, kind, last)
+        return self.flaky(row, kind, last, "색인 생성 요청")
 
     def limited(self, row: it.Row, kind: str, key: str, shot: str, why: str) -> Outcome:
         if row.index_value == it.LIMITED:
@@ -554,17 +558,20 @@ class Runner:
         warns = self.recorder.record(row, kind, it.LIMITED, why, shot, account=key)
         return Outcome(row, LIMITED, why, warns)
 
-    def flaky(self, row: it.Row, kind: str, result: Any) -> Outcome:
+    def flaky(self, row: it.Row, kind: str, result: Any, stage: str = "") -> Outcome:
         text = getattr(result, "text", "") or getattr(result, "state", "")
+        shot = getattr(result, "screenshot", "") or ""
+        where = f"{stage} 단계" if stage else "서치콘솔 화면"
         count = self.state.flaky(row.page_id, row.url)
         if count >= FLAKY_LIMIT:
             warns = self.recorder.record(
                 row, kind, it.ERROR,
-                f"서치콘솔 화면을 {count}회 연속 확인하지 못해 멈춤: {text[:200]}",
-                getattr(result, "screenshot", ""),
+                f"{where}에서 {count}회 연속 막혀 멈춤: {text[:200]}",
+                shot,
             )
-            return Outcome(row, ERROR, text[:200], warns)
-        return Outcome(row, ERROR, f"일시 오류 — 다음 회차 재시도 ({count}/{FLAKY_LIMIT}): {text[:150]}")
+            return Outcome(row, ERROR, f"{where}에서 {count}회 연속 실패: {text[:180]}", warns, shot=shot)
+        return Outcome(row, ERROR, f"일시 오류({where}) — 다음 회차 재시도 ({count}/{FLAKY_LIMIT}): {text[:150]}",
+                       shot=shot)
 
     # 회차
     def targets(self) -> list[tuple[it.Row, str]]:
@@ -599,6 +606,8 @@ class Runner:
                     except Exception as exc:  # noqa: BLE001 - 한 행 때문에 회차 전체를 버리지 않습니다
                         log.exception("처리 실패: %s", row.url)
                         outcome = Outcome(row, ERROR, f"{type(exc).__name__}: {str(exc)[:200]}")
+                    if outcome.result in (DONE_REQUESTED, DONE_ALREADY, LIMITED):
+                        self.state.clear_flaky(row.page_id, row.url)
                     if outcome.result != SKIPPED:
                         self.attempted += 1
                     log.info("%s · %s → %s %s", row.client, row.url, outcome.result, outcome.note)
@@ -746,8 +755,26 @@ def notion_user_ids(notion, emails: list[str]) -> list[str]:
 SHORT_NOTE = "상세 기록을 노션이 받지 않아 앞부분만 남겼습니다. 전체는 서버 기록 파일을 보세요.\n\n"
 
 
+def shot_blocks(notion, shots, limit: int = 5) -> list[dict[str, Any]]:
+    """일시 오류 화면을 실행 로그 본문에 붙입니다. 서버에 들어가지 않고도 어디서 막혔는지 봅니다."""
+    blocks: list[dict[str, Any]] = []
+    for caption, path in [(c, p) for c, p in shots if p and Path(p).is_file()][:limit]:
+        try:
+            uid = notion.upload_file(Path(path).read_bytes(), Path(path).name, "image/png")
+        except Exception as exc:  # noqa: BLE001 - 화면을 못 붙여도 로그는 남깁니다
+            log.warning("오류 화면을 올리지 못했습니다: %s", str(exc)[:150])
+            continue
+        blocks.append({"object": "block", "type": "image", "image": {
+            "type": "file_upload", "file_upload": {"id": uid},
+            "caption": [{"type": "text", "text": {"content": caption[:1900]}}]}})
+    if blocks:
+        blocks.insert(0, {"object": "block", "type": "heading_3", "heading_3": {
+            "rich_text": [{"type": "text", "text": {"content": "오류 화면 (서치콘솔)"}}]}})
+    return blocks
+
+
 def write_runlog(notion, summary: Summary, minutes: float | None, *, auth_failed=(), check: bool = False,
-                 aborted: bool = False, title: str = "") -> None:
+                 aborted: bool = False, title: str = "", shots=()) -> None:
     """자동화 운영센터 › '발행 URL 자동 색인 요청 실행 로그' 에 회차마다 한 줄."""
     defaults = json.loads((Path(__file__).resolve().parents[2] / "config" / "defaults.json").read_text(encoding="utf-8"))
     db = defaults.get("index_run_log", {}).get("database_id", "")
@@ -771,7 +798,7 @@ def write_runlog(notion, summary: Summary, minutes: float | None, *, auth_failed
     try:
         notion._request("POST", "/pages", json={
             "parent": {"database_id": db}, "properties": props,
-            "children": log_blocks(summary.detail, auth_failed, mentions),
+            "children": (log_blocks(summary.detail, auth_failed, mentions) + shot_blocks(notion, shots))[:100],
         })
         log.info("실행 로그를 남겼습니다 (%s)", summary.result)
         return
@@ -853,8 +880,9 @@ def main(argv: list[str] | None = None) -> int:
     text, summary = summarize(runner)
     print("\n" + text)
     if not args.no_log:
+        shots = [(f"{o.row.client} · {o.row.url} — {o.note}", o.shot) for o in runner.outcomes if o.shot]
         write_runlog(notion, summary, (time.time() - started) / 60,
-                     auth_failed=sorted(runner.auth_failed), check=args.check)
+                     auth_failed=sorted(runner.auth_failed), check=args.check, shots=shots)
     return 0 if summary.result in ("성공", "대상 없음", "부분 성공") else 1
 
 
