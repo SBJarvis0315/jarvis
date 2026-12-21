@@ -8,8 +8,8 @@
   "sections": [
     {
       "type": "hero",
-      "eyebrow": "Leg Strength Recovery",
-      "title": "척추 수술 후\n다리 힘은 언제 돌아올까?",
+      "eyebrow": "Leg Strength\nRecovery",
+      "title": "척추 수술 후\n다리 힘은\n언제 돌아올까?",
       "subtitle": "통증은 금방 줄어도, 근력은 다른 속도로 돌아옵니다.\n추간판 탈출증 회복 기간을 연구 수치로 정리했습니다.",
       "tags": [
         "추간판탈출증",
@@ -17,9 +17,15 @@
         "신경감압술",
         "근력회복"
       ],
-      "image": "https://www.champodonamu.com/blog/wp-content/uploads/2026/12/image-1024x683.jpeg",
-      "image_alt": "추간판 탈출증 회복 기간 중 확인하는 이동엽 병원장",
-      "reviewer": "감수 · 이동엽 병원장 (신경외과 전문의)"
+      "reviewer": "감수 · 이동엽 병원장 (신경외과 전문의)",
+      "bg": "asset:hero-spine",
+      "marquee": [
+        "Spine",
+        "Nerve",
+        "Recovery",
+        "Strength",
+        "Evidence"
+      ]
     },
     {
       "type": "summary",
@@ -77,11 +83,29 @@
           }
         ],
         "note": "수술 전 근전도·신경전도 검사로 손상 깊이를 가늠하면 수술 후 회복 기간을 예상하는 데 도움이 됩니다."
-      }
+      },
+      "image": "asset:nerve-fiber",
+      "image_alt": "수초에 둘러싸인 신경 섬유 단면 일러스트"
+    },
+    {
+      "type": "feature",
+      "num": "02",
+      "label": "Timing",
+      "title": "힘이 빠졌다면,\n수술 시점이 회복을 바꿉니다",
+      "image": "asset:disc-compression",
+      "image_alt": "튀어나온 디스크가 신경 뿌리를 누르는 3D 일러스트",
+      "big": "3",
+      "big_unit": "일 이내",
+      "big_label": "중등도 이상 근력 저하에서 권고되는 감압술 시점",
+      "body": [
+        "오스트리아 인스브루크 의대 연구팀은 근력 3등급 이하의 심한 마비라면 3일 안에 수술할수록 회복 가능성이 높아진다고 보고했습니다. 근력 저하의 정도와 증상 기간이 불완전 회복의 위험 요인이었습니다.",
+        "AO Spine 국제 전문가 그룹도 6개 주요 임상 연구를 검토해, 중등도 이상 근력 저하에는 3일 이내 감압술을 권고했습니다. 압박이 오래 이어지면 신경 섬유 손상이 깊어져 회복이 느려지거나 제한될 수 있습니다."
+      ],
+      "source": "인스브루크 의대(PMC11465477) · AO Spine(PMC13597961)"
     },
     {
       "type": "stats",
-      "num": "02",
+      "num": "03",
       "label": "Data",
       "title": "족하수 수술 후,\n근력은 얼마나 돌아올까?",
       "lead": "요추 퇴행성 질환으로 발목을 들지 못하는 족하수 환자 918명(20개 연구)을 종합한 메타분석 결과입니다.",
@@ -103,11 +127,12 @@
         }
       ],
       "source": "Than CA 외, Journal of Clinical Medicine, 2025 · 918명",
-      "note": "연구마다 결과 차이가 커서 종합 수치는 대략적인 기준으로 보시는 것이 좋습니다. 원인 질환은 추간판 탈출증 79%, 척추관 협착증 22%였고 수술 합병증은 약 1%였습니다."
+      "note": "연구마다 결과 차이가 커서 종합 수치는 대략적인 기준으로 보시는 것이 좋습니다. 원인 질환은 추간판 탈출증 79%, 척추관 협착증 22%였고 수술 합병증은 약 1%였습니다.",
+      "bg": "asset:data-glass"
     },
     {
       "type": "versus",
-      "num": "03",
+      "num": "04",
       "label": "Key Factors",
       "title": "회복 가능성을 가르는\n두 가지",
       "lead": "족하수 수술 환자 102명을 분석한 연구에서, 2년 뒤 회복을 직접 예측한 요인은 단 두 가지였습니다.",
@@ -134,12 +159,12 @@
     },
     {
       "type": "selfcheck",
-      "num": "04",
+      "num": "05",
       "label": "Self Check",
       "title": "집에서 가늠해 보는\n발목 근력 등급",
       "lead": "의자에 앉아 발목을 위로 들어 올려 보세요.",
-      "image": "https://www.champodonamu.com/blog/wp-content/uploads/2026/12/image-1-1024x683.jpeg",
-      "image_alt": "수술 후 발목 근력 등급을 확인하는 신경학적 검사 장면",
+      "image": "asset:ankle-anatomy",
+      "image_alt": "앞정강근이 강조된 발목 해부 3D 일러스트",
       "grades": [
         {
           "g": "4~5",
@@ -162,7 +187,7 @@
     },
     {
       "type": "timeline",
-      "num": "05",
+      "num": "06",
       "label": "Timeline",
       "title": "시점별로 확인할 것",
       "lead": "회복 속도는 사람마다 달라 정해진 시간표는 없습니다. 연구에서 평가한 시점을 기준으로 무엇을 보면 되는지 정리했습니다.",
@@ -188,15 +213,14 @@
           "check": "남은 근력 저하, 보행 보조기 필요 여부"
         }
       ],
-      "source": "Choi HS 외, J Korean Neurosurg Soc, 2013 · 46명 / 노르웨이 Østfold 병원 · 380명"
+      "source": "Choi HS 외, J Korean Neurosurg Soc, 2013 · 46명 / 노르웨이 Østfold 병원 · 380명",
+      "bg": "asset:recovery-path"
     },
     {
       "type": "steps",
-      "num": "06",
+      "num": "07",
       "label": "If Slow",
       "title": "회복이 더딜 때\n병원에서 확인하는 순서",
-      "image": "https://www.champodonamu.com/blog/wp-content/uploads/2026/12/image-2-1024x683.jpeg",
-      "image_alt": "허리 MRI 영상을 보며 신경 압박 위치를 설명하는 진료 상담 장면",
       "steps": [
         {
           "t": "영상 검사",
@@ -226,11 +250,13 @@
           "t": "생활 관리",
           "d": "혈당 조절, 금연, 충분한 수면이 신경 회복을 돕습니다."
         }
-      ]
+      ],
+      "helps_image": "asset:ankle-brace",
+      "helps_image_alt": "발목 보조기 일러스트"
     },
     {
       "type": "system",
-      "num": "07",
+      "num": "08",
       "label": "Champodonamu",
       "title": "수술 시점부터 근력 회복까지\n같은 데이터로 관리합니다",
       "lead": "신경 손상 상태로 수술 시점을 정하고, 수술 전 평가와 수술 후 추적을 같은 의료진이 같은 검사 기록으로 봅니다.",
@@ -260,7 +286,11 @@
           "d": "수술 후 자세·운동·수면 지도로 근력을 유지하고 재발을 예방합니다."
         }
       ],
-      "badge": "10단계 검사 시스템"
+      "badge": "10단계 검사 시스템",
+      "image": "asset:gait-analysis",
+      "image_alt": "AI 보행 분석을 표현한 3D 그래픽",
+      "image2": "asset:mri-room",
+      "image2_alt": "MRI 검사실 일러스트"
     },
     {
       "type": "doctor",
@@ -281,7 +311,7 @@
     },
     {
       "type": "faq",
-      "num": "08",
+      "num": "09",
       "label": "FAQ",
       "title": "자주 묻는 질문",
       "items": [
@@ -341,7 +371,8 @@
           "v": "휴진"
         }
       ],
-      "address": "서울시 서초구 바우뫼로 35길 32 · 양재역 8번 출구 도보 · 무료 발레파킹"
+      "address": "서울시 서초구 바우뫼로 35길 32 · 양재역 8번 출구 도보 · 무료 발레파킹",
+      "bg": "asset:cta-waves"
     },
     {
       "type": "references",
