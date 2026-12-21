@@ -62,6 +62,10 @@ PYTHONPATH=src python3 -m notionwp.longform_thumb list --log-empty
   `view_crops` 한 줄만 추가해 커밋합니다. 다른 값(색·크기·골격)은 절대 바꾸지 않습니다.
   자르지 않는 사이트면 `view_crops: []` 로 적어 재 봤다는 표시를 남깁니다.
 - 사이트가 열리지 않아 알 수 없으면 추측해서 적지 말고 비워 둡니다(캔버스 전체를 씁니다).
+- 잴 때는 `PYTHONPATH=src python3 -m notionwp.thumb_view check "<고객사>"` 를 쓰면 칸마다 비율과 보이는 %가
+  나옵니다. **목록·카드 칸이 많이 자르는 것(정사각형·세로형 칸)은 `view_crops` 에 넣지 않습니다** — 그건
+  발행 루틴의 '썸네일 보임 점검'이 사이트 CSS 로 고칩니다(법무법인 대세 사례). `view_crops` 에는 큰 이미지
+  (글 상단 커버 등)가 자르는 비율만 넣어, 글자 영역이 불필요하게 좁아지지 않게 합니다.
 
 ## 2. 행마다: 틀 고르기
 
