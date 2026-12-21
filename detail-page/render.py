@@ -133,19 +133,19 @@ def r_process(s, ctx):
     steps = "".join(f"""
       <li data-r style="--d:{i}">
         <figure>{img(x['img'], x['alt'])}</figure>
-        <p class="dp-step-n">Step {i + 1:02d}</p>
+        <p class="dp-step-n">{esc(s.get('step_label', 'Step'))} {i + 1:02d}</p>
         <h3>{esc(x['t'])}</h3>
         <p>{esc(x['d'])}</p>
       </li>""" for i, x in enumerate(s["steps"]))
     return f"""
 <section class="dp-sec dp-process">
-  <p class="dp-watermark" aria-hidden="true">Nerve Recovery</p>
+  <p class="dp-watermark" aria-hidden="true">{esc(s.get("watermark", ""))}</p>
   <div class="dp-wrap">
     {head(s)}
     <ol class="dp-steps4">{steps}</ol>
-    <h3 class="dp-sub-title" data-r>통증과 근력, 무엇이 다른가요?</h3>
-    {table(s['table'], 'dp-table-cmp')}
-    <p class="dp-note" data-r>{esc(s['note'])}</p>
+    {f'<h3 class="dp-sub-title" data-r>{esc(s["table_title"])}</h3>' if s.get('table') else ''}
+    {table(s['table'], 'dp-table-cmp') if s.get('table') else ''}
+    {f'<p class="dp-note" data-r>{esc(s["note"])}</p>' if s.get('note') else ''}
   </div>
 </section>"""
 
@@ -203,6 +203,7 @@ def r_factors(s, ctx):
     <ol class="dp-factors" data-r>{factors}</ol>
     <div class="dp-cases">{cases}</div>
     {src_line(s['source'])}
+    {(f'<h3 class="dp-sub-title" data-r>{esc(s["table_title"])}</h3>' + table(s['table'], 'dp-table-dark')) if s.get('table') else ''}
     <p class="dp-point dp-point-dark" data-r>{esc(s['point'])}</p>
   </div>
 </section>"""
@@ -264,7 +265,7 @@ def r_ifslow(s, ctx):
 def r_helps(s, ctx):
     items = "".join(f"""
       <li data-r style="--d:{i}">
-        {f'<figure>{img(x["img"], x["alt"])}</figure>' if x.get('img') else '<figure class="dp-fig-empty"><span>Daily<br>Care</span></figure>'}
+        {f'<figure>{img(x["img"], x["alt"])}</figure>' if x.get('img') else f'<figure class="dp-fig-empty"><span>{esc(x.get("label", "Daily Care")).replace(" ", "<br>", 1)}</span></figure>'}
         <h3>{esc(x['t'])}</h3><p>{esc(x['d'])}</p>
       </li>""" for i, x in enumerate(s["items"]))
     return f"""
@@ -287,7 +288,7 @@ def r_system(s, ctx):
 <section class="dp-sec dp-system">
   <div class="dp-wrap">
     <header class="dp-head dp-head-motto" data-r>
-      <p class="dp-motto-k">같은 의료진 · 같은 검사 기록</p>
+      <p class="dp-motto-k">{esc(s.get("motto_k", ""))}</p>
       <p class="dp-motto">{esc(s['en'])} <em>System</em></p>
       <h2 class="dp-title">{esc(s['title'])}</h2>
       <p class="dp-lead">{esc(s['lead'])}</p>
@@ -371,9 +372,12 @@ def r_cta(s, ctx):
 def r_references(s, ctx):
     refs = "".join(f'<li><a href="{html.escape(r["href"])}" target="_blank" rel="noopener">{esc(r["t"])}</a></li>' for r in s["items"])
     seo = ctx["seo"]
+    related = "".join(f'<li><a href="{html.escape(r["href"])}" target="_blank" rel="noopener">{esc(r["t"])}</a></li>' for r in s.get("related", []))
+    related = f'<h3>함께 읽으면 좋은 글</h3><ul class="dp-related">{related}</ul>' if related else ""
     return f"""
 <section class="dp-refs"><div class="dp-wrap">
   <p class="dp-byline">작성 {esc(seo['author'])} · 의학 감수 {esc(seo['reviewer'])} {esc(seo['reviewer_title'].split(',')[0].replace('참포도나무병원 ', ''))} · 최초 게시 {seo['published']} · 최종 업데이트 {seo['updated']}</p>
+  {related}
   <h3>References</h3><ol>{refs}</ol>
   <p>{esc(s['disclaimer'])}</p>
 </div></section>"""
@@ -382,25 +386,83 @@ def r_references(s, ctx):
 RENDER = {k[2:]: v for k, v in globals().items() if k.startswith("r_")}
 
 
-def jsonld(content: dict) -> str:
+def jsonld_graph(content: dict) -> list:
     seo = content["seo"]
     faq = next((s for s in content["sections"] if s["type"] == "faq"), None)
     graph = [{
         "@type": "MedicalWebPage",
         "name": seo["title"], "description": seo["description"], "inLanguage": "ko-KR",
-        "datePublished": seo["published"], "dateModified": seo["updated"], "lastReviewed": seo["updated"],
+        "datePublished": seo["published"], "dateModified": seo["updated"], "lastReviewed": seo.get("reviewed", seo["updated"]),
         "about": {"@type": "MedicalCondition", "name": seo["condition"]},
         "author": {"@type": "Organization", "name": seo["author"]},
         "reviewedBy": {"@type": "Physician", "name": seo["reviewer"], "jobTitle": seo["reviewer_title"]},
-        "publisher": {"@type": "Hospital", "name": content["client"], "url": "https://www.champodonamu.com/",
-                      "telephone": "1588-0831"},
+        "publisher": {"@type": "Hospital", "name": content["client"], **content.get("publisher", {})},
         "citation": [r["href"] for s in content["sections"] if s["type"] == "references" for r in s["items"]],
     }]
     if faq:
         graph.append({"@type": "FAQPage", "mainEntity": [
             {"@type": "Question", "name": x["q"], "acceptedAnswer": {"@type": "Answer", "text": x["a"]}} for x in faq["items"]]})
+    return [dict({"@context": "https://schema.org"}, **g) for g in graph]
+
+
+def jsonld(content: dict) -> str:
+    graph = [{k: v for k, v in g.items() if k != "@context"} for g in jsonld_graph(content)]
     return '<script type="application/ld+json">' + json.dumps({"@context": "https://schema.org", "@graph": graph}, ensure_ascii=False) + "</script>"
 
+
+
+
+def scope_css(css: str, root: str = "#dp") -> str:
+    """Prefix every selector with an id and mark declarations !important so theme rules
+    (e.g. `.entry-content h2`, or the theme's own `!important` margins) can't win.
+
+    `.dp…` selectors become `#dp…`; other selectors get `#dp ` in front. Keyframes and
+    selectors that already mention `body` are left alone."""
+    import re
+    out, i, depth_kf = [], 0, 0
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    tokens = re.split(r"([{}])", css)
+    stack = []
+    buf = ""
+    for t in tokens:
+        if t == "{":
+            sel = buf.strip()
+            if sel.startswith("@"):
+                stack.append("kf" if "keyframes" in sel else "at")
+                out.append(sel + "{")
+            elif "kf" in stack:
+                stack.append("rule"); out.append(sel + "{")
+            else:
+                stack.append("rule")
+                parts = []
+                for one in re.split(r",(?![^()]*\))", sel):
+                    one = one.strip()
+                    if not one or one.startswith("body") or one.startswith("html"):
+                        parts.append(one)
+                    elif re.match(r"\.dp(?![-\w])", one):
+                        parts.append(root + one[3:])
+                    else:
+                        parts.append(f"{root} {one}")
+                out.append(",".join(parts) + "{")
+            buf = ""
+        elif t == "}":
+            if stack and stack[-1] == "rule" and "kf" not in stack:
+                buf = ";".join(d if (not d.strip() or "!important" in d) else d.rstrip() + "!important"
+                               for d in buf.split(";"))
+            out.append(buf + "}"); buf = ""
+            if stack: stack.pop()
+        else:
+            buf += t
+    out.append(buf)
+    return "".join(out)
+
+
+RESET = (".dp :is(h1,h2,h3,h4,h5,h6,p,ul,ol,li,blockquote,figure,table,a,span,b,small,em,strong,details,summary)"
+         "{color:inherit;font-family:inherit;letter-spacing:inherit;text-transform:none;text-decoration:none;"
+         "background:none;border:0;box-shadow:none;list-style:none;text-indent:0}"
+         ".dp :is(h1,h2,h3,h4,h5,h6,p,li,blockquote,summary,figure)::before,"
+         ".dp :is(h1,h2,h3,h4,h5,h6,p,li,blockquote,summary,figure)::after{content:none}"
+         ".dp li::marker{content:none}")
 
 CSS = (ROOT / "template.css").read_text()
 JS = (ROOT / "template.js").read_text()
@@ -408,7 +470,7 @@ FONTS = ('<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/wanteddev/wan
          '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;1,300;1,400&display=swap">')
 
 
-def render(content: dict) -> tuple[str, str]:
+def render(content: dict, embed_jsonld: bool = True) -> tuple[str, str]:
     global ctx_logo_mark
     design = json.loads((DESIGNS / f"{content['client']}.json").read_text())
     p = design["palette"]
@@ -421,7 +483,8 @@ def render(content: dict) -> tuple[str, str]:
            "logo_white": f'<img class="dp-logo dp-logo-w" src="{uri}" alt="{alt}">'}
     ctx_logo_mark = f'<img src="{uri}" alt="">'
     body = "".join(RENDER[s["type"]](s, ctx) for s in content["sections"])
-    fragment = (f'{FONTS}<style>{tokens}{CSS}</style>{jsonld(content)}\n<article class="dp">{body}\n'
+    hide = "".join(f"body:has(#dp) {sel}{{display:none!important}}" for sel in design.get("detail_page", {}).get("hide", []))
+    fragment = (f'{FONTS}<style>{scope_css(tokens + RESET + CSS)}{hide}</style>{jsonld(content) if embed_jsonld else ''}\n<article class="dp" id="dp">{body}\n'
                 f'<script>{JS}</script></article>')
     doc = (f'<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8">'
            f'<meta name="viewport" content="width=device-width,initial-scale=1">'
