@@ -89,3 +89,12 @@ def test_render_charts_label_every_value():
     chart = quarter_render.combo(["9/30", "10/6"], [198, 214], [65, 67], 400, 300, base={0})
     assert all(f">{value}<" in chart for value in ("198", "214", "65", "67"))
     assert quarter_render.man(1122275) == "112.2만"
+
+
+def test_render_change_splits_before_and_after_and_marks_falls():
+    from monthlyreport import quarter_render
+
+    grew, fell = quarter_render.change("198 → 240건")
+    assert '<span class="was" data-edit>198</span>' in grew and '<span class="now" data-edit>240건</span>' in grew and not fell
+    assert quarter_render.change("21,362 → 16,451회")[1] is True
+    assert quarter_render.change("72건") == ('<span class="now" data-edit>72건</span>', False)

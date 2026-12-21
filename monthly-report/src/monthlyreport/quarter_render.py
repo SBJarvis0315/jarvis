@@ -11,6 +11,7 @@ import base64
 import html
 import io
 import json
+import re
 import urllib.parse
 from datetime import date
 from pathlib import Path
@@ -18,9 +19,10 @@ from typing import Any
 
 from . import quarter_math, quarter_source
 
-NAVY, BLUE, SKY, PALE, GREY, LINE = "#0b0f4d", "#2f5fe3", "#9bb3f2", "#d5daec", "#c3c9dc", "#dcdfec"
-KIND_COLORS = {"롱폼": NAVY, "숏폼": BLUE, "네이버": SKY, "엔티티": "#c9cfe6"}
-MENTION_COLORS = {"추천 목록": BLUE, "본문 참고": SKY, "출처 표기": "#cfd4e6", "확인 필요": "#e3b5b0"}
+NAVY, BLUE, SKY, PALE, GREY, LINE = "#202125", "#365c8b", "#9fb3cf", "#dedfe2", "#b9bcc3", "#dedfe2"
+GOLD, MIST = "#c08a3e", "#c7cdd6"
+KIND_COLORS = {"롱폼": BLUE, "숏폼": SKY, "네이버": "#3d8b6e", "엔티티": GOLD}
+MENTION_COLORS = {"추천 목록": BLUE, "본문 참고": SKY, "출처 표기": MIST, "확인 필요": "#d3a9aa"}
 
 
 def esc(value: Any) -> str:
@@ -236,10 +238,29 @@ def table(head: list[Any], rows: list[list[Any]], cls: str = "") -> str:
     return f'<table class="{cls}"><thead><tr>{"".join(cell("th", value) for value in head)}</tr></thead><tbody>{body}</tbody></table>'
 
 
+def _number(text: str) -> float | None:
+    found = re.search(r"-?\d[\d,]*\.?\d*", text)
+    return float(found.group(0).replace(",", "")) if found else None
+
+
+def change(text: str) -> tuple[str, bool]:
+    """'198 → 240건' 을 작은 이전 값 + 큰 이후 값으로. 값이 줄었으면 두 번째가 True."""
+    if " → " not in text:
+        return f'<span class="now" data-edit>{esc(text)}</span>', False
+    was, now = text.split(" → ", 1)
+    first, second = _number(was), _number(now)
+    fell = first is not None and second is not None and second < first
+    return (
+        f'<span class="was" data-edit>{esc(was)}</span><span class="to">→</span><span class="now" data-edit>{esc(now)}</span>',
+        fell,
+    )
+
+
 def kpi(cap: str, big: str, sub: str = "", dark: bool = False, size: str = "") -> str:
+    value, fell = change(big)
     return (
         f'<article class="card{" dark" if dark else ""}"><p class="cap">{esc(cap)}</p>'
-        f'<div class="big {size}" data-edit>{esc(big)}</div>{ed(sub, "p", "sub") if sub else ""}</article>'
+        f'<div class="big {size}{" fell" if fell else ""}">{value}</div>{ed(sub, "p", "sub") if sub else ""}</article>'
     )
 
 
@@ -728,8 +749,8 @@ def build(
         [month_label(item["month"]) for item in recent],
         [
             ("비브랜드 검색어", BLUE, [item["nonbrand"] for item in recent]),
-            ("병원명 검색어", NAVY, [item["brand"] for item in recent]),
-            ("검색어 비공개", "#cfd4e6", [max(0, item["clicks"] - item["brand"] - item["nonbrand"]) for item in recent]),
+            ("병원명 검색어", GOLD, [item["brand"] for item in recent]),
+            ("검색어 비공개", MIST, [max(0, item["clicks"] - item["brand"] - item["nonbrand"]) for item in recent]),
         ],
         560,
         330,
@@ -743,7 +764,7 @@ def build(
     deck.add(
         "queries",
         "구글 검색(SEO) · 검색어 구성",
-        f'<div class="row g2"><div class="card">{legend([("비브랜드 검색어", BLUE), ("병원명 검색어", NAVY), ("검색어 비공개", "#cfd4e6")], "월별 클릭")}{query_chart}</div>'
+        f'<div class="row g2"><div class="card">{legend([("비브랜드 검색어", BLUE), ("병원명 검색어", GOLD), ("검색어 비공개", MIST)], "월별 클릭")}{query_chart}</div>'
         f'<div class="col"><p class="cap" style="margin:0">{q}분기 클릭 상위 비브랜드 검색어</p>{table(["검색어", ("클릭", "n"), ("노출", "n"), ("평균 순위", "n")], query_rows, "tight")}</div></div>',
         "병원명 검색어: 병원 이름이 들어간 검색어. 검색어 비공개: Google 이 검색어를 공개하지 않는 클릭. 출처: Google Search Console.",
     )
@@ -768,7 +789,12 @@ def build(
             (num(item["before"]), "n dim"),
             (num(item["after"]), "n b"),
             (f"{item['after'] - item['before']:+,}", "n down"),
-            (f"{item['before_position']:.1f} → {item['after_position']:.1f}" if item["after_position"] else "-", "n"),
+            (
+                f'<span class="was">{item["before_position"]:.1f} →</span> {item["after_position"]:.1f}'
+                if item["after_position"]
+                else "-",
+                "n",
+            ),
         ]
         for item in pages["decliners"]
     ]
