@@ -255,14 +255,14 @@
     },
     {
       "type": "outro",
-      "bg": "asset:real-exterior",
+      "bg": "asset:real-center",
       "en": "Champodonamu Hospital",
       "title": "척추 질환, 수술 시점부터\n회복까지 함께합니다",
       "sub": "세브란스병원·서울성모병원 협력병원 · 국제척추관절교육 지정병원",
       "cards": [
         {"img": "asset:real-lobby", "alt": "참포도나무병원 로비", "t": "병원 소개", "en": "About", "href": "https://www.champodonamu.com/about/introduction/"},
         {"img": "asset:real-rounds", "alt": "참포도나무병원 의료진 회진", "t": "의료진 소개", "en": "Doctors", "href": "https://www.champodonamu.com/guide/doctors/"},
-        {"img": "asset:real-center", "alt": "참포도나무병원 척추센터 외관", "t": "척추센터", "en": "Spine Center", "href": "https://www.champodonamu.com/specialty/spine/"},
+        {"img": "asset:real-exterior", "alt": "참포도나무병원 외관", "t": "척추센터", "en": "Spine Center", "href": "https://www.champodonamu.com/specialty/spine/"},
         {"img": "asset:real-reception", "alt": "참포도나무병원 접수 데스크", "t": "오시는 길", "en": "Location", "href": "https://www.champodonamu.com/guide/directions/"}
       ]
     },
