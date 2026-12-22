@@ -1,2 +1,5 @@
 # gpt-image 스킬이 만드는 시험·생성 이미지 (저장소에 올리지 않음)
 generated-images/
+
+# 모션 미리보기 영상 (용량 커서 저장소 제외)
+detail-page/out/preview/*.mp4

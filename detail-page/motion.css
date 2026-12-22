@@ -1,0 +1,37 @@
+/* 모션 시범판 전용. render.py 가 scope 없이 그대로 넣는다(이미 #dp 로 시작).
+   테마·기본 CSS 가 !important 로 transform/opacity 를 잡고 있어서, GSAP 는 요소의 스타일을 직접 바꾸지 않고
+   CSS 변수(--o, --ty, --ly ...)만 바꾸고, 아래 규칙이 그 변수를 transform/opacity 로 옮긴다. */
+html body #dp.dp-motion [data-r][data-r]{opacity:var(--o,1)!important;transform:translate3d(0,var(--ty,0px),0)!important;transition:none!important}
+
+html body #dp.dp-motion .dp-ln{display:block!important;overflow:hidden!important;padding-bottom:.1em!important;margin-bottom:-.1em!important}
+html body #dp.dp-motion .dp-ln>span{display:block!important;transform:translate3d(0,var(--ly,0%),0)!important;will-change:transform}
+
+html body #dp.dp-motion.dp-motion .dp-hero.dp-hero .dp-hero-bg img{transform:translate3d(0,var(--hy,0%),0) scale(var(--hs,1.04))!important;transition:none!important;will-change:transform}
+html body #dp.dp-motion .dp-hero .dp-hero-in{opacity:var(--fo,1)!important;transform:translate3d(0,var(--fy,0px),0)!important}
+
+html body #dp.dp-motion figure.dp-pz.dp-pz{overflow:hidden!important;clip-path:inset(var(--ci,0%) var(--ci,0%) var(--ci,0%) var(--ci,0%) round 2px)!important}
+html body #dp.dp-motion figure.dp-pz.dp-pz img{transform:translate3d(0,var(--py,0%),0) scale(var(--ps,1.04))!important;transition:none!important;will-change:transform}
+
+html body #dp.dp-motion .dp-watermark{transform:translate3d(var(--wx,0%),0,0)!important;will-change:transform}
+
+/* 단계 순서대로 켜기 (데스크톱) */
+html body #dp.dp-motion .dp-prog{position:relative!important;height:2px!important;background:var(--line)!important;margin:0 0 34px!important;overflow:hidden!important}
+html body #dp.dp-motion .dp-prog>span{position:absolute!important;inset:0!important;background:var(--forest)!important;transform-origin:left!important;transform:scaleX(var(--p,0))!important;display:block!important}
+html body #dp.dp-motion .dp-pinbox{background:#fff!important;z-index:1!important}
+html body #dp.dp-motion .dp-steps4 li .dp-step-n{transition:color .4s!important}
+html body #dp.dp-motion .dp-steps4 li.dp-on .dp-step-n{color:var(--forest)!important}
+
+/* 타임라인 선 그리기 */
+html body #dp.dp-motion .dp-tl{position:relative!important;border-top-color:var(--line)!important}
+html body #dp.dp-motion .dp-tl-line{position:absolute!important;left:0!important;top:-1px!important;width:100%!important;height:1px!important;background:var(--ink)!important;transform-origin:left top!important;transform:scaleX(var(--p,0))!important;display:block!important;z-index:1!important}
+@media (max-width:760px){
+  html body #dp.dp-motion .dp-tl{border-left-color:var(--line)!important}
+  html body #dp.dp-motion .dp-tl-line{top:0!important;left:-1px!important;width:1px!important;height:100%!important;transform:scaleY(var(--p,0))!important}
+}
+
+/* 모바일 넘기기 (Swiper 기본 배치만 직접 씀: Swiper CSS 는 넣지 않음) */
+html body #dp.dp-motion .swiper.dp-sw{overflow:hidden!important;position:relative!important;margin-right:-22px!important;padding-right:22px!important;touch-action:pan-y!important}
+html body #dp.dp-motion .dp-sw .swiper-wrapper.swiper-wrapper{display:flex!important;gap:0!important;grid-template-columns:none!important;position:relative!important;width:100%!important;box-sizing:content-box!important;transition-property:transform;z-index:1!important}
+html body #dp.dp-motion .dp-sw .swiper-slide.swiper-slide{flex-shrink:0!important;position:relative!important;height:auto!important}
+html body #dp.dp-motion .dp-sw .dp-steps4 li+li:before{display:none!important}
+html body #dp.dp-motion .dp-prog-sw{margin:22px 0 0!important}
