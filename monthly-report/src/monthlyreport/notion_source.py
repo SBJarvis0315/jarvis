@@ -133,9 +133,14 @@ def find_project(notion: Client, name: str) -> tuple[str, str]:
     raise NotionError(f"‘{name}’에 해당하는 프로젝트가 여러 개입니다: {', '.join(item[0] for item in partial)}")
 
 
-def find_planners(notion: Client, page: str) -> dict[str, str]:
-    """프로젝트 본문에서 콘텐츠 플래너와 피드백 플래너의 데이터 원본 ID 를 찾습니다."""
+def find_planners(notion: Client, page: str, prefer_main: bool = False) -> dict[str, Any]:
+    """프로젝트 본문에서 콘텐츠 플래너와 피드백 플래너의 데이터 원본 ID 를 찾습니다.
+
+    prefer_main: 같은 이름이 든 표가 여러 개면 제목이 '… 콘텐츠 플래너'로 끝나는 기본 플래너 하나를 씁니다
+    (예: '… 블로그 콘텐츠 플래너 (숏폼 제작)' 같은 보조 플래너는 빼고, 뺀 표의 제목을 others 로 돌려줍니다).
+    """
     found: dict[str, list[str]] = {"content": [], "feedback": [], "timeline": []}
+    names: dict[str, str] = {}
 
     def walk(block: str, depth: int) -> None:
         for child in notion.children(block):
@@ -145,12 +150,17 @@ def find_planners(notion: Client, page: str) -> dict[str, str]:
                 for key, word in (("content", "콘텐츠 플래너"), ("feedback", "피드백 플래너"), ("timeline", "타임라인")):
                     if squash(word) in squash(title):
                         found[key].append(child["id"])
+                        names[child["id"]] = title
             elif kind in CONTAINERS and child.get("has_children") and depth < 3:
                 walk(child["id"], depth + 1)
 
     walk(page, 0)
-    out = {}
+    out: dict[str, Any] = {"others": []}
     for key, label in (("content", "콘텐츠 플래너"), ("feedback", "피드백 플래너")):
+        main = [item for item in found[key] if squash(names[item]).endswith(squash(label))]
+        if prefer_main and len(found[key]) > 1 and len(main) == 1:
+            out["others"] += [names[item] for item in found[key] if item not in main]
+            found[key] = main
         if len(found[key]) != 1:
             raise NotionError(f"프로젝트 본문에서 {label}를 {len(found[key])}개 찾았습니다. 하나여야 합니다.")
         sources = notion.call("GET", f"/databases/{found[key][0]}").get("data_sources", [])

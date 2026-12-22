@@ -25,7 +25,7 @@ KIND_NOTE = {
     "추천 목록": "병원을 묻는 질문에 답변이 병원 이름을 후보로 직접 제시(이름에 링크가 걸린 경우 포함)",
     "본문 참고": "정보형 답변 본문이 병원 이름과 자료를 근거로 소개",
     "출처 표기": "답변 옆 출처 칩·링크·영상 카드 이름으로만 병원 이름이 표시",
-    "확인 필요": "다른 병원 정보가 섞여 있어 집계에서 따로 둔 답변",
+    "확인 필요": "병원 이름을 본문에서 확인하지 못했거나 다른 병원 정보가 섞여 있어 따로 둔 답변",
 }
 
 
@@ -100,6 +100,7 @@ def classify_mentions(
     mix_sources: str = "",
     judged: dict[str, str] | None = None,
     day: str = "",
+    domain: str = "",
 ) -> list[dict[str, Any]]:
     """병원명이 언급된 응답의 유형.
 
@@ -112,6 +113,8 @@ def classify_mentions(
             continue
         text = row.get("응답 텍스트", "")
         where, hits = mention_kind(text, brand)
+        if where == "none" and domain and domain in text:
+            where = "source"  # 이름 대신 홈페이지 주소가 출처 칩·링크로 보인 응답
         flat = re.sub(r"\s+", "", text)
         mix = bool(mix_text and re.search(mix_text, flat)) or bool(
             mix_sources and re.search(mix_sources, row.get("인용 출처", ""))
@@ -152,12 +155,17 @@ def judgments(folder: Path) -> dict[str, str]:
     return _read_json(folder, "judgments.json") or {}
 
 
+def _domain(folder: Path) -> str:
+    return str(((_read_json(folder, "soha-runs.json") or {}).get("site") or {}).get("domain", "")).removeprefix("www.")
+
+
 def unread(folder: Path, days: list[str], brand: str, mix: dict[str, str]) -> list[dict[str, Any]]:
     """원문을 읽어야 하는데 아직 judgments.json 에 없는 응답."""
     judged = judgments(folder)
+    domain = _domain(folder)
     out = []
     for day in days:
-        for item in classify_mentions(_rows(folder, day), brand, mix.get("text", ""), mix.get("sources", ""), judged, day):
+        for item in classify_mentions(_rows(folder, day), brand, mix.get("text", ""), mix.get("sources", ""), judged, day, domain):
             if item["needs_read"] and not item["read"]:
                 out.append({**item, "day": day})
     return out
@@ -262,7 +270,7 @@ def soha_part(folder: Path, quarter: str, brand: str, mix: dict[str, str]) -> di
     ]
 
     judged = judgments(folder)
-    mentions = classify_mentions(_rows(folder, last["date"]), brand, mix.get("text", ""), mix.get("sources", ""), judged, last["date"])
+    mentions = classify_mentions(_rows(folder, last["date"]), brand, mix.get("text", ""), mix.get("sources", ""), judged, last["date"], domain)
     base_mentions = classify_mentions(
         _rows(folder, first["date"]), brand, mix.get("text", ""), mix.get("sources", ""), judged, first["date"]
     )
@@ -489,6 +497,9 @@ def _median(values: list[float]) -> float:
     return ordered[middle] if len(ordered) % 2 else (ordered[middle - 1] + ordered[middle]) / 2
 
 
+COMPLETE = 0.95  # 한 AI 의 응답이 질문 수의 이 비율보다 적으면 덜 수집된 회차로 봅니다(한두 개 빠진 것은 흔합니다)
+
+
 def collection(folder: Path, days: list[str], expected: int) -> dict[str, Any]:
     """회차마다 응답이 다 수집됐는지, AI 별 응답당 수집 출처 수가 달라졌는지 봅니다.
 
@@ -512,7 +523,7 @@ def collection(folder: Path, days: list[str], expected: int) -> dict[str, Any]:
         short = [
             {"channel": name, "answered": int(table[day][name].get("answered", 0)), "expected": expected}
             for name in CHANNELS
-            if name in table[day] and table[day][name].get("answered", 0) < expected
+            if name in table[day] and table[day][name].get("answered", 0) < expected * COMPLETE
         ]
         if short:
             incomplete.append({"date": day, "answers": sum(int(v.get("answered", 0)) for v in table[day].values()), "channels": short})
@@ -549,21 +560,54 @@ def collection(folder: Path, days: list[str], expected: int) -> dict[str, Any]:
     return {"incomplete": incomplete, "source_gaps": gaps, "shifts": sorted(shifts, key=lambda item: item["date"])}
 
 
+# Soha AI 전체에 적용된 측정 변경. 이 날짜 앞뒤의 언급 수치는 바로 비교하지 않습니다.
+SOHA_CHANGES = [["2026-08-14", "브랜드 언급 판정 방식 변경(이후 언급 수치 수준이 달라짐)", "언급 수치는 8/14 회차 이후끼리 비교"]]
+
+
+def compare_days(folder: Path, quarter: str, logic_from: str = "") -> tuple[list[str], list[str], list[dict[str, Any]]]:
+    """(비교 구간 회차, 이번 분기 회차, 질문 수가 바뀐 시점).
+
+    비교 구간은 직전 분기 회차 가운데 측정 조건이 이번 분기와 같은 것만입니다. Soha AI 판정 방식이 바뀐 날(SOHA_CHANGES)이나
+    고객사 설정의 기준일 이전 회차, 추적 질문 수가 이번 분기와 다른 회차는 뺍니다.
+    """
+    data = _read_json(folder, "soha-runs.json")
+    start, end = quarter_source.quarter_range(quarter)
+    prev_start, _ = quarter_source.quarter_range(quarter_source.previous_quarter(quarter))
+    since = max(prev_start.isoformat(), logic_from or SOHA_CHANGES[-1][0])
+    asked = {run["analysisDate"]: (run.get("stats") or {}).get("totalTrackedQueries") for run in data["runs"]}
+    days = sorted(asked)
+    inside = [day for day in days if start.isoformat() <= day <= end.isoformat()]
+    before = [day for day in days if since <= day < start.isoformat()]
+    same = []
+    for day in reversed(before):  # 질문 수가 이번 분기 첫 회차와 같은 회차까지만 거슬러 올라갑니다
+        if inside and asked[day] != asked[inside[0]]:
+            break
+        same.append(day)
+    window = [day for day in days if prev_start.isoformat() <= day <= end.isoformat()]
+    changes = [
+        {"date": day, "before": asked[prev], "after": asked[day]}
+        for prev, day in zip(window, window[1:], strict=False)  # noqa: RUF007
+        if asked[prev] and asked[day] and asked[prev] != asked[day]
+    ]
+    return (same[::-1] or before), inside, changes
+
+
 def soha_more(folder: Path, quarter: str, brand: str, mix: dict[str, str], logic_from: str = "") -> dict[str, Any]:
     data = _read_json(folder, "soha-runs.json")
     domain = data["site"]["domain"].removeprefix("www.")
-    start, end = quarter_source.quarter_range(quarter)
-    prev_start, _ = quarter_source.quarter_range(quarter_source.previous_quarter(quarter))
-    days = [run["analysisDate"] for run in data["runs"]]
-    inside = [day for day in days if start.isoformat() <= day <= end.isoformat()]
-    before = [day for day in days if max(prev_start.isoformat(), logic_from) <= day < start.isoformat()]
+    start, _ = quarter_source.quarter_range(quarter)
+    before, inside, question_changes = compare_days(folder, quarter, logic_from)
+    if len(inside) < 2:
+        raise ValueError(f"{quarter} 안의 Soha AI 분석 회차가 {len(inside)}회뿐이라 분기 리뷰를 만들 수 없습니다.")
+    if not before:
+        raise ValueError(f"{quarter} 이전의 Soha AI 분석 회차가 없어 비교할 기준이 없습니다. 다음 분기부터 만듭니다.")
     base, last, prev = before[-1], inside[-1], inside[-2]
     published = _published(folder, domain)
     judged = judgments(folder)
     by_day = {run["analysisDate"]: run for run in data["runs"]}
 
     def classify(day: str) -> list[dict[str, Any]]:
-        return classify_mentions(_rows(folder, day), brand, mix.get("text", ""), mix.get("sources", ""), judged, day)
+        return classify_mentions(_rows(folder, day), brand, mix.get("text", ""), mix.get("sources", ""), judged, day, domain)
 
     # 회차별 추이(비교 구간 + 이번 분기)와 구간 평균. 한 회차끼리 비교하면 그 회차가 유독 높거나 낮을 때 결과가 달라집니다.
     trend_all = []
@@ -714,6 +758,7 @@ def soha_more(folder: Path, quarter: str, brand: str, mix: dict[str, str], logic
         "collection": collection(folder, [*before, *inside], expected),
         "duplicates": [day for day in data.get("duplicates", []) if day in before or day in inside],
         "unread": len(unread(folder, [*before, *inside], brand, mix)),
+        "question_changes": question_changes,
         "recommend_often": sum(1 for row in rec_rows if row["runs"] >= 10),
         "recommend_never": [row["question"] for row in rec_rows if not row["runs"]],
         "own_answers": own_answers,

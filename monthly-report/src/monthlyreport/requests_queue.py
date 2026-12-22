@@ -14,7 +14,7 @@ from typing import Any
 
 import requests
 
-from . import render, tables, validate, workspace
+from . import quarter_source, render, tables, validate, workspace
 from .notion_source import API, Client, NotionError, plain
 
 #: 자동화 운영센터 > 월간 리포트
@@ -23,6 +23,8 @@ PENDING = ("요청", "다시 생성")
 KST = timezone(timedelta(hours=9))
 VERDICT = {"PASS": "통과", "REVIEW": "확인 필요", "FAIL": "내보내기 불가"}
 TEXT_LIMIT = 1900
+QUARTER_GUIDE = ("분기 리뷰 행입니다. 월간 명령(start·notion·soha·google·web·deliver)을 쓰지 말고 "
+                 ".claude/skills/quarter-report 스킬의 순서(quarter-start → quarter-collect → … → quarter-deliver)를 따르세요.")
 
 
 def parse_period(text: str, today: datetime | None = None) -> str:
@@ -128,8 +130,12 @@ def pending(notion: Client) -> list[dict[str, Any]]:
             "row": row["id"], "client": plain(props.get("고객사")), "status": status,
             "memo": plain(props.get("요청 메모")), "edited": bool(props.get("고친 편집본", {}).get("files")),
         }
+        written = plain(props.get("집계 월"))
         try:
-            item["period"] = parse_period(plain(props.get("집계 월")))
+            if quarter_source.is_quarter(written):  # 분기 리뷰 행. 월간 절차가 아니라 분기 절차로 처리합니다.
+                item.update({"kind": "quarter", "period": quarter_source.parse_quarter(written), "guide": QUARTER_GUIDE})
+            else:
+                item["period"] = parse_period(written)
         except ValueError as exc:
             item["error"] = str(exc)
         if not item["client"]:
@@ -137,6 +143,18 @@ def pending(notion: Client) -> list[dict[str, Any]]:
         out.append(item)
     # 팀원이 기다리는 '다시 생성'을 먼저 처리합니다(같은 상태끼리는 표의 순서 그대로).
     return sorted(out, key=lambda item: item["status"] != "다시 생성")
+
+
+def batch(rows: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+    """이번 실행에서 처리할 행. 분기 리뷰는 한 건이 오래 걸려, 맨 앞이 분기 행이면 그 한 건만 돌려줍니다."""
+    picked: list[dict[str, Any]] = []
+    for row in rows:
+        if row.get("kind") == "quarter":
+            return picked or [row]
+        picked.append(row)
+        if len(picked) >= limit:
+            break
+    return picked
 
 
 def columns(notion: Client) -> dict[str, Any]:
@@ -176,6 +194,8 @@ def start(notion: Client, row: str) -> dict[str, Any]:
     """행을 '생성 중'으로 잡고, 올려 둔 고친 편집본이 있으면 작업 폴더에 되돌려 놓습니다."""
     page = notion.call("GET", f"/pages/{row}")
     props = page["properties"]
+    if quarter_source.is_quarter(plain(props.get("집계 월"))):
+        raise ValueError(QUARTER_GUIDE)
     client, period = plain(props.get("고객사")), parse_period(plain(props.get("집계 월")))
     info: dict[str, Any] = {"row": row, "client": client, "period": period,
                             "memo": plain(props.get("요청 메모")), "adopted": False}
