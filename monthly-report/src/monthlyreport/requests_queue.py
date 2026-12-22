@@ -1,4 +1,4 @@
-"""Notion '월간 리포트' 표 — 팀원의 요청을 받고 편집본을 돌려줍니다.
+"""Notion 'Client Report' 표 — 팀원의 요청을 받고 편집본을 돌려줍니다.
 
 팀원은 Claude 도 저장소도 쓰지 않습니다. 표에 고객사를 적고 상태를 '요청'으로 두면
 루틴이 편집본 HTML 을 만들어 그 행에 첨부하고 상태를 '검수 대기'로 바꿉니다.
@@ -17,7 +17,7 @@ import requests
 from . import quarter_source, render, tables, validate, workspace
 from .notion_source import API, Client, NotionError, plain
 
-#: 자동화 운영센터 > 월간 리포트
+#: Medical AEO/GEO Wiki > Client Report
 DATA_SOURCE = "43668fa2-06ff-8115-9521-000bfdabd3a5"
 PENDING = ("요청", "다시 생성")
 KST = timezone(timedelta(hours=9))
