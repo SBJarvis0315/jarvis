@@ -27,6 +27,29 @@ QUARTER_GUIDE = ("분기 리뷰 행입니다. 월간 명령(start·notion·soha�
                  ".claude/skills/quarter-report 스킬의 순서(quarter-start → quarter-collect → … → quarter-deliver)를 따르세요.")
 
 
+#: '유형' 칸의 값. 자동 생성과 전달 때 프로그램이 채우고, 팀원이 직접 요청할 때는 팀원이 고릅니다.
+KINDS = {"month": "월간 리포트", "quarter": "분기별 리포트"}
+
+
+def kind_of(props: dict[str, Any]) -> str:
+    """행이 월간 리포트인지 분기별 리포트인지('month' / 'quarter').
+
+    '유형' 칸에 고른 값이 먼저이고, 비어 있으면 '집계 월'에 적힌 모양(2026-11 / 2026-Q4)으로 정합니다.
+    유형과 집계 월이 어긋나면 어느 쪽이 맞는지 알 수 없으므로 만들지 않고 사유를 돌려줍니다.
+    """
+    chosen, written = plain(props.get("유형")), plain(props.get("집계 월")).strip()
+    quarter = quarter_source.is_quarter(written)
+    if chosen == KINDS["quarter"] and written and not quarter:
+        raise ValueError(f"유형은 ‘분기별 리포트’인데 집계 월이 ‘{written}’ 입니다. 2026-Q4 처럼 분기로 적거나 유형을 ‘월간 리포트’로 바꿔 주세요.")
+    if chosen == KINDS["month"] and quarter:
+        raise ValueError(f"유형은 ‘월간 리포트’인데 집계 월이 ‘{written}’ 입니다. 2026-11 처럼 달로 적거나 유형을 ‘분기별 리포트’로 바꿔 주세요.")
+    return "quarter" if quarter or chosen == KINDS["quarter"] else "month"
+
+
+def kind_field(kind: str) -> dict[str, Any]:
+    return {"유형": {"select": {"name": KINDS[kind]}}}
+
+
 def parse_period(text: str, today: datetime | None = None) -> str:
     """'2026-11', '2026.11', '26.11', '2026년 11월', '11월' 을 읽습니다. 비어 있으면 지난달입니다."""
     now = today or datetime.now(KST)
@@ -66,11 +89,13 @@ def enqueue(notion: Client, period: str = "", dry: bool = False) -> dict[str, An
     for row in notion.rows(DATA_SOURCE):
         props = row["properties"]
         try:
-            existing.add((notion_source.squash(plain(props.get("고객사"))), parse_period(plain(props.get("집계 월")))))
+            if kind_of(props) == "month":
+                existing.add((notion_source.squash(plain(props.get("고객사"))), parse_period(plain(props.get("집계 월")))))
         except ValueError:
             continue
     # 표에 '담당자'(사람) 칸이 있으면 프로젝트의 담당자를 그대로 옮겨 적습니다. 칸이 없으면 아무것도 하지 않습니다.
     owner_column = columns(notion).get("담당자", {}).get("type") == "people"
+    kind_column = "유형" in columns(notion)
     created, skipped, omitted = [], [], []
     _, month_end = tables.month_range(period)
     for row in notion.rows(notion_source.PROJECTS):
@@ -93,6 +118,8 @@ def enqueue(notion: Client, period: str = "", dry: bool = False) -> dict[str, An
             owners = [{"object": "user", "id": person["id"]} for person in props.get("담당자", {}).get("people", [])]
             if owner_column and owners:
                 fields["담당자"] = {"people": owners}
+            if kind_column:
+                fields.update(kind_field("month"))
             notion.call("POST", "/pages", json={
                 "parent": {"type": "data_source_id", "data_source_id": DATA_SOURCE}, "properties": fields})
         existing.add((notion_source.squash(name), period))
@@ -132,7 +159,7 @@ def pending(notion: Client) -> list[dict[str, Any]]:
         }
         written = plain(props.get("집계 월"))
         try:
-            if quarter_source.is_quarter(written):  # 분기 리뷰 행. 월간 절차가 아니라 분기 절차로 처리합니다.
+            if kind_of(props) == "quarter":  # 분기 리뷰 행. 월간 절차가 아니라 분기 절차로 처리합니다.
                 item.update({"kind": "quarter", "period": quarter_source.parse_quarter(written), "guide": QUARTER_GUIDE})
             else:
                 item["period"] = parse_period(written)
@@ -194,7 +221,7 @@ def start(notion: Client, row: str) -> dict[str, Any]:
     """행을 '생성 중'으로 잡고, 올려 둔 고친 편집본이 있으면 작업 폴더에 되돌려 놓습니다."""
     page = notion.call("GET", f"/pages/{row}")
     props = page["properties"]
-    if quarter_source.is_quarter(plain(props.get("집계 월"))):
+    if kind_of(props) == "quarter":
         raise ValueError(QUARTER_GUIDE)
     client, period = plain(props.get("고객사")), parse_period(plain(props.get("집계 월")))
     info: dict[str, Any] = {"row": row, "client": client, "period": period,
@@ -259,6 +286,7 @@ def deliver(notion: Client, row: str, client: str, period: str,
         "검사 결과": {"select": {"name": VERDICT[result.status]}},
         "확인할 항목": _text("\n".join(f"· {item}" for item in notes)),
         "집계 월": _text(period),
+        **kind_field("month"),
         "생성 시각": {"date": {"start": datetime.now(KST).isoformat(timespec="minutes")}},
     })
     return {"row": row, "status": result.status, "file": str(target), "size": target.stat().st_size,
