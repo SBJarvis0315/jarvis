@@ -93,6 +93,22 @@ def main(argv: list[str] | None = None) -> int:
     sub = commands.add_parser("fail")
     sub.add_argument("row")
     sub.add_argument("message")
+    sub = commands.add_parser("quarter-enqueue")
+    sub.add_argument("quarter", nargs="?", default="", help="예: 2026-Q4 (비우면 지난 분기)")
+    sub.add_argument("--dry", action="store_true", help="행을 만들지 않고 대상만 보여 줍니다")
+    sub = commands.add_parser("quarter-start")
+    sub.add_argument("row")
+    for name in ("quarter-collect", "quarter-read", "quarter-facts", "quarter-capture"):
+        sub = commands.add_parser(name)
+        sub.add_argument("client")
+        sub.add_argument("quarter")
+        if name == "quarter-capture":
+            sub.add_argument("keys", nargs="*", metavar="날짜|AI|질문ID", help="비우면 captures.json 에서 화면이 없는 사례를 다시 찍습니다")
+    sub = commands.add_parser("quarter-deliver")
+    sub.add_argument("row")
+    sub.add_argument("client")
+    sub.add_argument("quarter")
+    sub.add_argument("--note", action="append", default=[], help="요청 메모를 확인한 결과(확인할 항목 맨 위에 적힘)")
     args = parser.parse_args(argv)
 
     try:
@@ -103,9 +119,10 @@ def main(argv: list[str] | None = None) -> int:
             if args.command == "queue":
                 rows = requests_queue.pending(notion)
                 limit = max(1, args.limit)
-                if len(rows) > limit:  # 한 번에 많이 돌리면 과부하가 걸립니다. 남은 행은 다음 실행이 가져갑니다.
-                    print(f"요청 {len(rows)}건 중 {limit}건만 이번에 처리합니다. 나머지는 다음 실행 몫입니다.", file=sys.stderr)
-                out: object = rows[:limit]
+                picked = requests_queue.batch(rows, limit)
+                if len(rows) > len(picked):  # 한 번에 많이 돌리면 과부하가 걸립니다. 남은 행은 다음 실행이 가져갑니다.
+                    print(f"요청 {len(rows)}건 중 {len(picked)}건만 이번에 처리합니다. 나머지는 다음 실행 몫입니다.", file=sys.stderr)
+                out: object = picked
             elif args.command == "enqueue":
                 out = requests_queue.enqueue(notion, args.period, args.dry)
             elif args.command == "start":
@@ -115,6 +132,27 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 requests_queue.fail(notion, args.row, args.message)
                 out = {"row": args.row, "status": "오류"}
+            print(json.dumps(out, ensure_ascii=False, indent=1))
+            return 0
+        if args.command.startswith("quarter-"):
+            from . import notion_source, quarter_flow, quarter_source
+
+            if args.command == "quarter-enqueue":
+                out = quarter_flow.enqueue(notion_source.client(), args.quarter, args.dry)
+            elif args.command == "quarter-start":
+                out = quarter_flow.start(notion_source.client(), args.row)
+            else:
+                quarter = quarter_source.parse_quarter(args.quarter)
+                if args.command == "quarter-collect":
+                    out = quarter_flow.collect(args.client, quarter)
+                elif args.command == "quarter-read":
+                    out = quarter_flow.reading_list(args.client, quarter)
+                elif args.command == "quarter-facts":
+                    out = quarter_flow.facts(args.client, quarter)
+                elif args.command == "quarter-capture":
+                    out = quarter_flow.capture(args.client, quarter, args.keys)
+                else:
+                    out = quarter_flow.deliver(notion_source.client(), args.row, args.client, quarter, args.note)
             print(json.dumps(out, ensure_ascii=False, indent=1))
             return 0
         if args.command == "soha-now":

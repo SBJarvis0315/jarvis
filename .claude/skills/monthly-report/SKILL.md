@@ -24,6 +24,10 @@ description: 노션 '월간 리포트' 표의 요청을 받아 Notion 플래너�
 
 `queue` 로 받은 행마다 아래 순서입니다. `error` 가 붙은 행은 바로 `fail <행 ID> "<사유>"` 로 넘깁니다.
 
+**분기 리뷰 행**: `queue` 출력에서 `kind` 가 `quarter` 인 행(집계 월이 `2026-Q4` 처럼 분기로 적힌 행)은 이 문서의 순서를 쓰지 않습니다.
+`.claude/skills/quarter-report` 스킬의 순서(`quarter-start` → `quarter-collect` → … → `quarter-deliver`)를 따릅니다.
+분기 행은 오래 걸려 `queue` 가 한 번에 그 한 건만 돌려줍니다.
+
 1. `start <행 ID>` — 행을 '생성 중'으로 잡습니다. 팀원이 '초안' 칸의 파일을 고친 편집본으로 바꿔 올려 두었으면 작업 폴더에
    되돌려 놓습니다(`adopted: true`). 출력의 `client`·`period`·`memo` 를 이후 단계에 씁니다.
 2. 아래 「순서」의 2~5단계로 소스를 수집합니다(5단계 AI 웹 답변 캡처 포함). 연결이 없어 읽지 못하는 소스는 건너뜁니다.

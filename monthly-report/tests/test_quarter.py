@@ -202,3 +202,85 @@ def test_notion_part_separates_published_and_planned(tmp_path):
     (tmp_path / "notion.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     part = quarter_math.notion_part(tmp_path, "2026-Q4")
     assert (part["quarter_total"], part["quarter_planned"], part["to_date"]) == (36, 4, 36)
+
+
+def test_parse_quarter_reads_team_notations():
+    today = date(2027, 1, 5)
+    for text in ("2026-Q4", "2026 Q4", "2026년 4분기", "26.4Q", "26년 4분기", "4분기"):
+        assert quarter_source.parse_quarter(text, today) == "2026-Q4", text
+    assert quarter_source.parse_quarter("", today) == "2026-Q4"
+    assert quarter_source.parse_quarter("1분기", today) == "2027-Q1"
+    assert quarter_source.is_quarter("2026-Q4") and not quarter_source.is_quarter("2026-11")
+    import pytest
+
+    with pytest.raises(ValueError):
+        quarter_source.parse_quarter("2027-Q2", today)
+
+
+def test_queue_returns_a_quarter_row_alone():
+    from monthlyreport import requests_queue
+
+    month, quarter = {"row": "a"}, {"row": "q", "kind": "quarter"}
+    assert requests_queue.batch([quarter, month, month], 2) == [quarter]
+    assert requests_queue.batch([month, quarter, month], 2) == [month]
+    assert requests_queue.batch([month, month, month], 2) == [month, month]
+
+
+class _Planner:
+    """플래너 행만 돌려주는 가짜 노션."""
+
+    def __init__(self, months):
+        self.months = months
+
+    def rows(self, _):
+        return [{"properties": {"진행 상황": {"type": "status", "status": {"name": "게재완료"}},
+                                "발행 예정일": {"type": "date", "date": {"start": f"{month}-10"}}}} for month in self.months]
+
+
+def _project(start):
+    return {"id": "p", "properties": {"시작일": {"type": "date", "date": {"start": start}}}}
+
+
+def test_quarter_is_skipped_until_there_is_something_to_compare(monkeypatch):
+    from monthlyreport import notion_source, quarter_flow
+
+    monkeypatch.setattr(notion_source, "find_planners", lambda notion, page, prefer_main=False: {"feedback": "f", "content": "c"})
+    # 분기 안에 시작한 고객사는 다음 분기부터
+    assert "다음 분기" in quarter_flow.omit(_Planner(["2026-11", "2026-12"]), _project("2026-10-05"), "2026-Q4")
+    # 분기 끝 달에만 발행한 고객사도 다음 분기부터
+    assert "1개월" in quarter_flow.omit(_Planner(["2026-12"]), _project("2026-09-01"), "2026-Q4")
+    assert quarter_flow.omit(_Planner(["2026-11", "2026-12"]), _project("2026-09-01"), "2026-Q4") == ""
+
+
+def test_draft_keeps_state_for_regeneration_and_neutral_wording():
+    from monthlyreport import quarter_render
+
+    state = {"client": "가", "quarter": "2026-Q4", "prose": {"summary": {"headline": "</script> 가 들어가도"}}}
+    page = '<script type="application/json" id="quarter-state" data-tool>' + __import__("json").dumps(state, ensure_ascii=False).replace("</", "<\\/") + "</script>"
+    assert page.count("</script>") == 1
+    assert quarter_render.state_of(page) == state
+    assert quarter_render.state_of("<html></html>") == {}
+    assert quarter_render.neutral("병원명 언급: 비교 병원 17곳") == "브랜드명 언급: 경쟁사 17곳"
+
+
+def test_brand_terms_drop_the_suffix():
+    from monthlyreport import quarter_flow
+
+    assert quarter_flow.brand_terms("참포도나무병원", "참포도나무병원", "www.champodonamu.com") == ["참포도나무", "champodonamu"]
+    assert quarter_flow.settings("없는 필라테스")["config"]["hospital"] is False
+
+
+def test_answer_name_follows_what_answers_actually_write(tmp_path):
+    import csv
+
+    from monthlyreport import quarter_flow
+
+    (tmp_path / "soha-csv").mkdir()
+    with (tmp_path / "soha-csv" / "2026-12-21.csv").open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.DictWriter(handle, ["언급 여부", "응답 텍스트"])
+        writer.writeheader()
+        writer.writerow({"언급 여부": "true", "응답 텍스트": "1. 가나안과 (강남)"})
+        writer.writerow({"언급 여부": "true", "응답 텍스트": "가나안과의원은"})
+        writer.writerow({"언급 여부": "false", "응답 텍스트": "가나안과의원 가나안과의원"})
+    assert quarter_flow.answer_name(tmp_path, "2026-12-21", ["가나안과의원", "가나안과", "가나안과"]) == "가나안과"
+    assert quarter_flow.answer_name(tmp_path, "", ["가나안과의원", "가나안과"]) == "가나안과의원"

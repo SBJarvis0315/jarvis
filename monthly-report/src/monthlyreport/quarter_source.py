@@ -48,6 +48,35 @@ def quarter_range(quarter: str) -> tuple[date, date]:
     return start, end
 
 
+QUARTER_TEXT = re.compile(r"(?:(\d{2}|\d{4})\s*[.\-/년]?\s*)?(?:Q\s*([1-4])|([1-4])\s*(?:Q|분기))", re.IGNORECASE)
+
+
+def is_quarter(text: str) -> bool:
+    """'2026-Q4', '2026년 4분기', '26.4Q', '4분기' 처럼 분기를 적은 글인지."""
+    return bool(QUARTER_TEXT.fullmatch((text or "").strip()))
+
+
+def parse_quarter(text: str, today: date | None = None) -> str:
+    """분기 표기를 '2026-Q4' 로 맞춥니다. 비어 있으면 지난 분기, 연도가 없으면 가장 최근에 시작한 그 분기입니다."""
+    today = today or date.today()
+    current = f"{today.year}-Q{(today.month - 1) // 3 + 1}"
+    text = (text or "").strip()
+    if not text:
+        return previous_quarter(current)
+    match = QUARTER_TEXT.fullmatch(text)
+    if not match:
+        raise ValueError(f"분기를 읽을 수 없습니다: {text!r} (예: 2026-Q4, 2026년 4분기)")
+    number = match[2] or match[3]
+    if match[1]:
+        year = int(match[1]) + (2000 if len(match[1]) == 2 else 0)
+    else:
+        year = today.year if f"{today.year}-Q{number}" <= current else today.year - 1
+    quarter = f"{year}-Q{number}"
+    if quarter > current:
+        raise ValueError(f"{quarter}은 아직 시작하지 않은 분기입니다.")
+    return quarter
+
+
 def previous_quarter(quarter: str) -> str:
     year, number = int(quarter[:4]), int(quarter[-1])
     return f"{year - 1}-Q4" if number == 1 else f"{year}-Q{number - 1}"
@@ -222,6 +251,25 @@ def _moved(urls: list[str], domain: str) -> dict[str, str]:
     return out
 
 
+def planner_month(props: dict[str, Any]) -> str:
+    """플래너 행의 발행 월. '발행 예정일'이 먼저이고, 없으면 작업년월입니다."""
+    day = notion_source.plain(props.get("발행 예정일"))[:10]
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+        return day[:7]
+    return notion_source.work_month(notion_source.plain(props.get("작업년월")))
+
+
+def published_months(notion: notion_source.Client, page: str) -> set[str]:
+    """그 프로젝트에서 발행 완료된 글이 있는 달. 피드백 플래너가 먼저이고, 없으면 콘텐츠 플래너입니다."""
+    planners = notion_source.find_planners(notion, page, prefer_main=True)
+    found = set()
+    for row in notion.rows(planners.get("feedback") or planners["content"]):
+        props = row["properties"]
+        if notion_source.plain(props.get("진행 상황")) in notion_source.DONE and planner_month(props):
+            found.add(planner_month(props))
+    return found
+
+
 def collect_notion(client: str, domain: str = "") -> dict[str, Any]:
     """피드백 플래너의 월별·유형별 발행 완료 수와 아직 발행 전인 수, 발행 글 주소, 프로젝트 시작일.
 
@@ -230,7 +278,7 @@ def collect_notion(client: str, domain: str = "") -> dict[str, Any]:
     """
     notion = notion_source.client()
     official, page = notion_source.find_project(notion, client)
-    planners = notion_source.find_planners(notion, page)
+    planners = notion_source.find_planners(notion, page, prefer_main=True)
     facts = notion_source.project_facts(notion, page)
     source = "feedback" if planners.get("feedback") else "content"
     counts: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
@@ -239,9 +287,7 @@ def collect_notion(client: str, domain: str = "") -> dict[str, Any]:
     for row in notion.rows(planners[source]):
         props = row["properties"]
         kind = notion_source.plain(props.get("유형"))
-        day = notion_source.plain(props.get("발행 예정일"))[:10]
-        month = day[:7] if re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) else notion_source.work_month(
-            notion_source.plain(props.get("작업년월")))
+        month = planner_month(props)
         if not month or not kind:
             continue
         if notion_source.plain(props.get("진행 상황")) not in notion_source.DONE:
@@ -252,6 +298,7 @@ def collect_notion(client: str, domain: str = "") -> dict[str, Any]:
     domain = tables.bare_domain(domain) if domain else ""
     own = [url for rows in titles.values() for _, _, url in rows if domain and domain in url]
     return {"client": official, "start": facts["start"], "source": source, "as_of": date.today().isoformat(),
+            "other_planners": planners.get("others", []),
             "published": {month: dict(kinds) for month, kinds in sorted(counts.items())},
             "planned": {month: dict(kinds) for month, kinds in sorted(planned.items())},
             "titles": dict(titles), "moved": _moved(own, domain) if domain else {}}
