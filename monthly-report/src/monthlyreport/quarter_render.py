@@ -66,6 +66,14 @@ def _svg(width: int, height: int, parts: list[str]) -> str:
     return f'<svg viewBox="0 0 {width} {height}" width="{width}" height="{height}" role="img">{"".join(parts)}</svg>'
 
 
+def _divider(x: float, floor: float, split: tuple[int, str, str]) -> list[str]:
+    return [
+        f'<line x1="{x:.1f}" x2="{x:.1f}" y1="8" y2="{floor}" stroke="{GREY}" stroke-dasharray="3 4"/>',
+        f'<text x="{x - 8:.1f}" y="17" text-anchor="end" class="t">{esc(split[1])}</text>',
+        f'<text x="{x + 8:.1f}" y="17" class="t">{esc(split[2])}</text>',
+    ]
+
+
 def combo(
     labels: list[str],
     bars: list[float],
@@ -76,10 +84,11 @@ def combo(
     line_text: Any = num,
     base: set[int] | None = None,
     faded: set[int] | None = None,
+    split: tuple[int, str, str] | None = None,
 ) -> str:
-    """막대(아래 62%) + 꺾은선(위쪽 띠). 축 대신 값을 직접 적습니다."""
+    """막대(아래 62%) + 꺾은선(위쪽 띠). 축 대신 값을 직접 적습니다. split=(index, 앞 이름, 뒤 이름) 은 구간 구분선."""
     base, faded = base or set(), faded or set()
-    top, bottom, left, right = 22, 30, 10, 10
+    top, bottom, left, right = 40 if split else 22, 30, 10, 10
     plot_h = height - top - bottom
     slot = (width - left - right) / len(labels)
     bar = min(48, slot * 0.8)
@@ -88,6 +97,8 @@ def combo(
     low, high = min(line), max(line)
     floor = top + plot_h
     parts = [f'<line x1="{left}" x2="{width - right}" y1="{floor}" y2="{floor}" stroke="{LINE}"/>']
+    if split:
+        parts += _divider(left + slot * split[0], floor, split)
     for index, value in enumerate(bars):
         x = left + slot * index + (slot - bar) / 2
         h = plot_h * 0.6 * value / peak
@@ -133,10 +144,7 @@ def stacked(
     floor = top + plot_h
     parts = [f'<line x1="{left}" x2="{width - right}" y1="{floor}" y2="{floor}" stroke="{LINE}"/>']
     if split:
-        x = left + slot * split[0]
-        parts.append(f'<line x1="{x:.1f}" x2="{x:.1f}" y1="8" y2="{floor}" stroke="{GREY}" stroke-dasharray="3 4"/>')
-        parts.append(f'<text x="{x - 8:.1f}" y="17" text-anchor="end" class="t">{esc(split[1])}</text>')
-        parts.append(f'<text x="{x + 8:.1f}" y="17" class="t">{esc(split[2])}</text>')
+        parts += _divider(left + slot * split[0], floor, split)
     for index, label in enumerate(labels):
         x = left + slot * index + (slot - bar) / 2
         y = floor
@@ -157,10 +165,21 @@ def stacked(
     return _svg(width, height, parts)
 
 
-def line_chart(labels: list[str], values: list[float], width: int, height: int, low: float, high: float, unit: str = "") -> str:
-    top, bottom, left, right = 24, 30, 34, 22
+def line_chart(
+    labels: list[str],
+    values: list[float],
+    width: int,
+    height: int,
+    low: float,
+    high: float,
+    unit: str = "",
+    split: tuple[int, str, str] | None = None,
+) -> str:
+    """꺾은선. split=(index, 앞 이름, 뒤 이름) 이면 그 앞 회차는 회색 점으로 그리고 구분선을 넣습니다."""
+    top, bottom, left, right = 40 if split else 24, 30, 34, 22
     plot_w, plot_h = width - left - right, height - top - bottom
     step = plot_w / max(1, len(labels) - 1)
+    grey = split[0] if split else 1
 
     def y_of(value: float) -> float:
         return top + plot_h * (1 - (value - low) / (high - low))
@@ -171,13 +190,15 @@ def line_chart(labels: list[str], values: list[float], width: int, height: int, 
             f'<line x1="{left}" x2="{width - right}" y1="{y_of(tick):.1f}" y2="{y_of(tick):.1f}" stroke="{LINE}" stroke-dasharray="3 4"/>'
         )
         parts.append(f'<text x="{left - 6}" y="{y_of(tick) + 4:.1f}" text-anchor="end" class="t">{num(tick)}</text>')
+    if split:
+        parts += _divider(left + step * (split[0] - 0.5), top + plot_h, split)
     points = [(left + step * index, y_of(value)) for index, value in enumerate(values)]
-    parts.append(
-        f'<polyline fill="none" stroke="{BLUE}" stroke-width="2.5" points="{" ".join(f"{x:.1f},{y:.1f}" for x, y in points)}"/>'
-    )
+    for first, last, color in ((0, grey, GREY), (grey - 1, len(points), BLUE)):
+        chosen = " ".join(f"{x:.1f},{y:.1f}" for x, y in points[first:last])
+        parts.append(f'<polyline fill="none" stroke="{color}" stroke-width="2.5" points="{chosen}"/>')
     for index, (x, y) in enumerate(points):
         edge = index in (0, len(points) - 1)
-        parts.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{4.5 if edge else 3.2}" fill="{GREY if index == 0 else BLUE}"/>')
+        parts.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{4.5 if edge else 3.2}" fill="{GREY if index < grey else BLUE}"/>')
         below = 0 < index < len(points) - 1 and values[index] < values[index - 1] and values[index] <= values[index + 1]
         parts.append(
             f'<text x="{x:.1f}" y="{y + 17 if below else y - 9:.1f}" text-anchor="middle" class="{"vn" if edge else "vs"}">{values[index]:.1f}{unit if edge else ""}</text>'
@@ -335,6 +356,18 @@ def page_name(item: dict[str, Any]) -> str:
     return urllib.parse.urlsplit(item["url"]).path.strip("/").split("/")[-1].replace("-", " ")
 
 
+# 분기 리뷰에 넣지 않는 제안. 기존 글을 고치는 일은 고객사가 요청할 때만 하는 일이라, 우리가 먼저 제안하지 않습니다.
+OUT_OF_SCOPE = ("갱신", "리라이팅", "재작성", "기존 글 수정", "기존 글 보강", "글을 보강", "글부터 손봅")
+
+
+def out_of_scope(prose: Any, where: str = "") -> list[str]:
+    """문안에 업무 범위 밖 제안이 들어간 자리."""
+    if isinstance(prose, str):
+        return [f"{where}: {word}" for word in OUT_OF_SCOPE if word in prose]
+    items = prose.items() if isinstance(prose, dict) else enumerate(prose) if isinstance(prose, list) else []
+    return [found for key, value in items for found in out_of_scope(value, f"{where}.{key}".strip("."))]
+
+
 def build(
     folder: Path, quarter: str, client: str, brand: str, mix: dict[str, str] | None = None, config: dict[str, Any] | None = None
 ) -> Path:
@@ -347,6 +380,9 @@ def build(
     pages = quarter_math.google_more(folder, quarter, soha["domain"])
     prose = json.loads((folder / "prose.json").read_text(encoding="utf-8"))
     captures = json.loads((folder / "captures.json").read_text(encoding="utf-8"))
+    banned = out_of_scope(prose) + out_of_scope(captures, "captures")
+    if banned:
+        raise ValueError("분기 리뷰에는 기존 글을 고치자는 제안을 넣지 않습니다. 문안을 고쳐 주세요: " + ", ".join(banned))
     start, _ = quarter_source.quarter_range(quarter)
     year, q = quarter[:4], quarter[-1]
     trend = soha["trend"]
@@ -356,6 +392,18 @@ def build(
     before_runs, inside_runs = len(more["runs_before"]), len(more["runs_inside"])
     before_name = f"{date.fromisoformat(more['runs_before'][0]).month}월 {before_runs}회"
     inside_name = f"{q}분기 {inside_runs}회"
+    was, now = more["period"]["before"], more["period"]["after"]
+    trend_all = more["trend_all"]
+    run_split = (before_runs, before_name, inside_name)
+    checks = more["collection"]
+    shown_days = {item["date"] for item in trend_all}
+    gaps = [
+        f"{md(item['date'])}({ko(part['channel'])} 응답 {part['answered']}개만 수집)"
+        for item in checks["incomplete"]
+        for part in item["channels"]
+        if item["date"] in shown_days and part["answered"] < part["expected"] * 0.9
+    ] + [f"{md(item['date'])}({ko(item['channel'])} 출처 일부만 수집)" for item in checks["source_gaps"] if item["date"] in shown_days]
+    gap_note = f" {', '.join(sorted(gaps, key=lambda text: tuple(int(n) for n in text.split('(')[0].split('/'))))} 회차는 수집이 덜 돼 낮게 나왔습니다." if gaps else ""
     soha_source = (
         f"출처: Soha AI 응답 데이터. 회차마다 질문 {last['questions']}개를 AI 8개에 묻습니다(응답 {num(last['answers'])}개)."
     )
@@ -378,17 +426,19 @@ def build(
     base_month = next(item for item in gm if item["month"] == f"{base['date'][:7]}")
     last_full = full[-1]
     own_rank = next((item["rank"] for item in soha.get("domains", []) if item["own"]), None)
+    as_of = date.fromisoformat(notion["as_of"]) if notion.get("as_of") else date.today()
+    published_sub = f"누적 {notion['to_date']}건" + (f" · 이번 분기 예정 {notion['quarter_planned']}건" if notion["quarter_planned"] else "")
     row1 = (
         kpi(
             "자사 도메인 인용 응답",
-            f"{num(base['cited'])} → {num(last['cited'])}건",
-            f"{md(base['date'])} → {md(last['date'])} 회차 · 응답 {num(last['answers'])}개 중",
+            f"{was['cited']:.1f} → {now['cited']:.1f}건",
+            f"회차 평균 · {before_name} → {inside_name}",
             dark=True,
         )
         + kpi(
             "인용된 자사 페이지",
-            f"{num(base['own_urls'])} → {num(last['own_urls'])}개",
-            f"{md(base['date'])} → {md(last['date'])} 회차 · 중복 제외",
+            f"{was['own_urls']:.1f} → {now['own_urls']:.1f}개",
+            "회차 평균 · 중복 제외",
         )
         + kpi("추천 목록에 오른 응답", f"{rec_avg[0]:.1f} → {rec_avg[1]:.1f}건", f"회차 평균 · {before_name} → {inside_name}")
         + kpi(
@@ -399,11 +449,11 @@ def build(
         )
     )
     row2 = (
-        kpi(f"{q}분기 콘텐츠 발행", f"{notion['quarter_total']}건", f"프로젝트 시작 이후 누적 {notion['to_date']}건", size="mid")
+        kpi(f"{q}분기 콘텐츠 발행", f"{notion['quarter_total']}건", published_sub, size="mid")
         + kpi(
             "질문 커버리지",
-            f"{pct(base['coverage'])} → {pct(last['coverage'])}",
-            f"질문 {last['questions']}개 중 {base['covered']}개 → {last['covered']}개",
+            f"{pct(was['coverage'])} → {pct(now['coverage'])}",
+            f"회차 평균 · {before_name} → {inside_name}",
             size="mid",
         )
         + kpi(
@@ -434,47 +484,49 @@ def build(
         "이번 분기 한 일 · 콘텐츠 발행",
         f'<div class="row g21"><div class="card">{legend([(kind, KIND_COLORS.get(kind, GREY)) for kind in notion["kinds"]], "월별 발행 건수 (흐린 막대는 이전 분기)")}{chart}</div>'
         f'<div class="steps">{steps}</div></div>',
-        "출처: 콘텐츠 발행 기록. 발행 완료로 처리된 글만 셉니다.",
+        f"출처: 콘텐츠 발행 기록({as_of.month}/{as_of.day} 기준). 발행 완료로 처리된 글만 셉니다."
+        + (f" 아직 발행 전인 {notion['quarter_planned']}건은 막대에 넣지 않았습니다." if notion["quarter_planned"] else ""),
     )
 
     # 질문 커버리지
-    run_labels = [md(item["date"]) for item in trend]
-    cover_chart = line_chart(run_labels, [item["coverage"] for item in trend], 700, 320, 70, 100, "%")
+    run_labels = [md(item["date"]) for item in trend_all]
+    cover_chart = line_chart(run_labels, [item["coverage"] for item in trend_all], 760, 320, 70, 100, "%", split=run_split)
     missing = "".join(
         f'<li>{esc(item["question"])} <span class="dim">{esc(item["category"])}</span></li>' for item in more["uncovered"]
     )
     deck.add(
         "coverage",
         "AI 답변 · 질문 커버리지",
-        f'<div class="row g21"><div class="card"><p class="cap">회차별 질문 커버리지 (%)</p>{cover_chart}</div>'
+        f'<div class="row g31"><div class="card"><p class="cap">회차별 질문 커버리지 (%)</p>{cover_chart}</div>'
         f'<div class="card"><p class="cap blue">{md(last["date"])} 회차에서 노출되지 않은 질문 {len(more["uncovered"])}개</p><ul class="plain">{missing}</ul></div></div>',
-        f"질문 커버리지: 질문 {last['questions']}개 중 AI 한 곳 이상에서 병원이 인용되거나 언급된 질문의 비율. {soha_source}",
+        f"질문 커버리지: 질문 {last['questions']}개 중 AI 한 곳 이상에서 병원이 인용되거나 언급된 질문의 비율. {soha_source}{gap_note}",
     )
 
     # 자사 도메인 인용
     cited_chart = combo(
-        run_labels, [item["cited"] or 0 for item in trend], [item["own_urls"] or 0 for item in trend], 760, 330, base={0}
+        run_labels,
+        [item["cited"] or 0 for item in trend_all],
+        [item["own_urls"] or 0 for item in trend_all],
+        800,
+        330,
+        base=set(range(before_runs)),
+        split=run_split,
     )
     cited_inside = [item["cited"] for item in inside]
     peak_run = max(inside, key=lambda item: item["cited"])
-    above = sum(1 for value in cited_inside if value > base["cited"])
-    base_day, peak_day = md(base["date"]), md(peak_run["date"])
+    above = sum(1 for value in cited_inside if value > was["cited"])
+    peak_day = md(peak_run["date"])
     side = (
-        kpi(
-            f"{q}분기 회차 평균",
-            f"{sum(cited_inside) / len(cited_inside):.1f}건",
-            f"3분기 말({base_day}) {num(base['cited'])}건",
-            size="mid",
-        )
+        kpi("회차 평균 인용 응답", f"{was['cited']:.1f} → {now['cited']:.1f}건", f"{before_name} → {inside_name}", dark=True, size="mid")
         + kpi("가장 많았던 회차", f"{num(peak_run['cited'])}건", f"{peak_day} 회차", size="mid")
-        + kpi("3분기 말보다 많았던 회차", f"{inside_runs}회 중 {above}회", "", size="mid")
+        + kpi(f"{before_name} 평균보다 많았던 회차", f"{inside_runs}회 중 {above}회", "", size="mid")
     )
     deck.add(
         "citation",
         "AI 답변 · 자사 도메인 인용",
         f'<div class="row g31"><div class="card">{legend([("자사 도메인 인용 응답(건)", BLUE), ("인용된 자사 페이지(개)", NAVY)], dots={"인용된 자사 페이지(개)"})}{cited_chart}</div>'
         f'<div class="col">{side}</div></div>',
-        f"자사 도메인 인용 응답: 답변 출처에 병원 홈페이지 주소가 들어간 응답 수. 인용된 자사 페이지는 같은 글을 하나로 묶어 셉니다. {soha_source}",
+        f"자사 도메인 인용 응답: 답변 출처에 병원 홈페이지 주소가 들어간 응답 수. 인용된 자사 페이지는 같은 글을 하나로 묶어 셉니다. {soha_source}{gap_note}",
     )
 
     # 많이 인용된 글
@@ -508,7 +560,8 @@ def build(
         "AI 답변 · 많이 인용된 글",
         f'<div class="row g31">{table([("순위", "c"), "글", ("발행", "c"), ("인용 응답", "n"), ("인용한 AI", "c")], top_rows, "tight")}'
         f'<div class="col">{side}</div></div>',
-        f"{q}분기 {inside_runs}회 합산. 인용 응답은 그 글이 출처에 들어간 응답 수, 인용한 AI 는 8개 중 그 글을 인용한 AI 수입니다. 발행 칸이 비어 있는 글은 발행 기록에서 주소를 찾지 못한 글입니다.",
+        f"{q}분기 {inside_runs}회 합산. 인용 응답은 그 글이 출처에 들어간 응답 수, 인용한 AI 는 8개 중 그 글을 인용한 AI 수입니다. 리드젠랩 발행 글은 {as_of.month}/{as_of.day}까지 발행한 홈페이지 글 {pages['published_urls']}개 기준입니다."
+        + (" 발행 칸이 비어 있는 글은 발행 기록에 주소가 없는 글입니다." if any(not item["month"] for item in more["top_pages"]) else ""),
     )
 
     # 병원 도메인 비교
@@ -535,7 +588,11 @@ def build(
         f'<div class="row g2"><div class="card"><p class="cap">AI 답변에 인용된 병원 도메인 (인용 응답 수 상위 8곳)</p>{bars}</div>'
         f'<div class="col"><p class="cap" style="margin:0">질문 유형별 인용 비율</p>'
         f'{topic_table}<div class="row g2">{side}</div></div></div>',
-        f"{md(soha['domains_date'])} 회차, 비교 병원 {len(soha.get('domains', []))}곳 기준. 질문 유형별 비율은 네이버 AI 2개를 뺀 6개 AI 의 응답 기준입니다. 출처: Soha AI.",
+        f"{md(soha['domains_date'])} 회차, 비교 병원 {len(soha.get('domains', []))}곳 기준. 한 응답이 같은 병원의 주소를 여러 개 인용해도 한 번으로 셉니다. 질문 유형별 비율은 네이버 AI 2개를 뺀 6개 AI 의 응답 기준입니다. 출처: Soha AI."
+        + "".join(
+            f" {note['name']}은 등록 주소({note['registered']})와 인용된 주소({note['cited']})가 달라 집계에서 빠졌습니다({note['cited']} 기준 {note['count']}건)."
+            for note in soha.get("domain_notes", [])
+        ),
     )
 
     # 병원명 언급
@@ -558,7 +615,7 @@ def build(
         "AI 답변 · 병원명 언급",
         f'<div class="row g31"><div class="card">{legend([(kind, MENTION_COLORS[kind]) for kind in kinds], "회차별 병원명 언급 응답 수")}{mention_chart}</div>'
         f'<div class="col">{kind_cards}</div></div>',
-        f"병원명 언급: 응답 화면에 병원 이름이 보인 응답. 유형은 응답 원문에서 병원 이름이 나온 자리로 나눴습니다. {soha_source}",
+        f"병원명 언급: 응답 화면에 병원 이름이 보인 응답. 유형은 응답 원문에서 병원 이름이 나온 자리로 나누고, 추천 질문에서 판단이 필요한 응답은 원문을 읽어 정했습니다. {soha_source}",
     )
 
     # 언급 분석(마지막 회차)
@@ -594,7 +651,7 @@ def build(
         "mention_detail",
         f"AI 답변 · 언급 분석 ({md(more['last'])} 회차)",
         f'<div class="row g31">{detail}<div class="col"><p class="cap" style="margin:0">유형별 추이</p>{kind_table}</div></div>',
-        f"확인 필요: 다른 병원 정보가 섞였을 수 있어 성과로 세지 않은 응답. {soha_source}",
+        f"확인 필요: 다른 병원 정보가 함께 나와 성과로 세지 않은 응답. {soha_source}",
     )
 
     # 추천 질문
@@ -637,7 +694,7 @@ def build(
         "recommend",
         "AI 답변 · 추천 질문",
         f'<div class="row g31">{rec_table}<div class="col">{side}</div></div>',
-        f"추천 질문: 병원이나 의료진을 추천해 달라는 질문 {more['recommend_total']}개. 순위는 응답에 나온 병원 중 몇 번째로 소개됐는지입니다. {soha_source}",
+        f"추천 질문: 병원이나 의료진을 추천해 달라는 질문 {more['recommend_total']}개. 순위는 Soha AI 가 표시한 순위(등록된 비교 병원 사이의 순서)이며, 답변 화면에서 병원이 소개된 순서와 다를 수 있습니다. {soha_source}",
     )
 
     # 답변 사례
@@ -672,6 +729,12 @@ def build(
         )
     totals = more["channel_totals"]
     t_was, t_now = rate(totals["before"], "exposed"), rate(totals["after"], "exposed")
+    shown_note = ""
+    for item in more["channel_quarters"]:  # 답변이 뜨지 않은 질문이 있는 AI 는 뜬 응답만의 비율도 적습니다
+        first, second = item["before"] or {}, item["after"] or {}
+        if first.get("shown") and second.get("shown") and second["shown"] < second["answers"]:
+            first_rate, second_rate = first["shown_exposed"] / first["shown"] * 100, second["shown_exposed"] / second["shown"] * 100
+            shown_note += f" {ko(item['channel'])}는 답변이 뜬 응답만 보면 {first_rate:.1f}% → {second_rate:.1f}%입니다."
     channel_rows.append(
         [
             "__hl__",
@@ -699,7 +762,7 @@ def build(
             ],
             channel_rows,
         ),
-        f"노출률: 그 AI 의 응답 중 병원이 인용되거나 언급된 응답의 비율. 언급률: 병원명이 보인 응답의 비율. {before_name}와 {inside_name}는 같은 질문 {last['questions']}개 기준입니다. 출처: Soha AI.",
+        f"노출률: 그 AI 의 응답 중 병원이 인용되거나 언급된 응답의 비율. 언급률: 병원명이 보인 응답의 비율. {before_name}와 {inside_name}는 같은 질문 {last['questions']}개 기준입니다.{shown_note} 출처: Soha AI.",
     )
 
     # 구글 검색
@@ -783,6 +846,9 @@ def build(
         inner="리드젠랩 발행 글",
     )
     first_m, second_m = pages["compare"]["from"], pages["compare"]["to"]
+    month_clicks = {item["month"]: item["clicks"] for item in gm}
+    extra = sorted(round((item["total"] / month_clicks[item["month"]] - 1) * 100, 1) for item in groups if month_clicks.get(item["month"]))
+    over = f"{extra[0]:.1f}" if extra[0] == extra[-1] else f"{extra[0]:.1f}~{extra[-1]:.1f}"
     decline_rows = [
         [
             (esc(item["name"]) + (' <span class="tag ours">발행 글</span>' if item["ours"] else ""), ""),
@@ -804,7 +870,7 @@ def build(
         f'<div class="row g12"><div class="card">{legend([("리드젠랩 발행 글", BLUE), ("그 밖의 기존 페이지", SKY)], "월별 클릭")}{group_chart}</div>'
         f'<div class="col"><p class="cap" style="margin:0">{month_label(first_m)} 대비 {month_label(second_m)} 클릭이 많이 줄어든 글</p>'
         f"{table(['글', (month_label(first_m), 'n'), (month_label(second_m), 'n'), ('증감', 'n'), ('평균 순위', 'n')], decline_rows, 'tight')}</div></div>",
-        f"리드젠랩 발행 글: 발행 기록에 주소가 있는 홈페이지 글 {pages['published_urls']}개. 글 단위 합계라 전체 클릭과 조금 다를 수 있습니다. 출처: Google Search Console.",
+        f"리드젠랩 발행 글: 발행 기록에 주소가 있는 홈페이지 글 {pages['published_urls']}개. 막대 위 전체 클릭은 글 단위 합계라 앞 장의 월 클릭보다 {over}% 많습니다. 출처: Google Search Console.",
     )
 
     # 콘텐츠 검색 성과
@@ -896,11 +962,25 @@ def build(
     deck.add("discuss", "오늘 논의할 것", numbered(prose["discuss"]["items"]))
 
     # 부록
+    changes = [tuple(row) for row in config.get("history", [])] + [
+        (
+            item["date"],
+            f"{ko(item['channel'])} 응답당 수집 출처 {item['before']:.1f}개 → {item['after']:.1f}개",
+            f"{ko(item['channel'])} 인용은 {md(item['date'])} 회차 전후를 나눠서 봄",
+        )
+        for item in checks["shifts"]
+    ]
     history = table(
         ["시점", "바뀐 내용", "비교할 때"],
-        [[esc(when.replace("-", ".")), esc(what), esc(how)] for when, what, how in config.get("history", [])],
+        [[esc(when.replace("-", ".")), esc(what), esc(how)] for when, what, how in sorted(changes)],
         "tight",
     )
+    short_runs = [f"{md(item['date'])}({num(item['answers'])}개)" for item in checks["incomplete"]]
+    run_note = ""
+    if more["duplicates"]:
+        run_note += f" {', '.join(md(day) for day in more['duplicates'])}은 분석이 두 번 실행돼 나중 회차를 썼습니다."
+    if short_runs:
+        run_note += f" {', '.join(short_runs)} 회차는 응답이 {num(last['answers'])}개보다 적습니다."
     definitions = [
         ("질문 커버리지", f"추적 질문 {last['questions']}개 중 AI 한 곳 이상에서 병원이 인용되거나 언급된 질문의 비율"),
         ("자사 도메인 인용 응답", "답변 출처에 병원 홈페이지 주소가 들어간 응답 수"),
@@ -916,7 +996,7 @@ def build(
         "부록 · 측정 기준",
         f'<div class="row g12"><div class="col"><p class="cap" style="margin:0">측정 조건 변경 이력</p>{history}</div>'
         f'<div class="col"><p class="cap" style="margin:0">지표 정의</p><table class="tight"><tbody>{rows}</tbody></table></div></div>',
-        f"비교 기준: Soha AI 는 3분기 말({base['date'].replace('-', '.')}) 회차와 {q}분기 마지막 회차({last['date'].replace('-', '.')}), 합산 비교는 {before_name}와 {inside_name}. 검색은 {google['last_day'].replace('-', '.')}까지.",
+        f"비교 기준: Soha AI 는 {before_name}와 {inside_name}의 회차 평균과 합산. 회차 하나를 볼 때는 3분기 말({md(base['date'])})과 마지막 회차({md(last['date'])}).{run_note} 검색은 {google['last_day'].replace('-', '.')}까지.",
     )
 
     template = (Path(__file__).resolve().parents[2] / "web" / "quarter.html").read_text(encoding="utf-8")
@@ -928,6 +1008,8 @@ def build(
     )
     path = folder / f"{title} (초안).html"
     path.write_text(out, encoding="utf-8")
+    if more["unread"]:
+        print(f"확인: 원문을 읽고 유형을 정해야 하는 추천 질문 응답이 {more['unread']}건 남아 있습니다(judgments.json).")
     return path
 
 

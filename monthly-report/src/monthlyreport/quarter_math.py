@@ -22,10 +22,10 @@ csv.field_size_limit(1 << 30)
 CHANNELS = ["ChatGPT", "Claude", "Perplexity", "Gemini", "Google AI Overview", "Google AI Mode", "Naver AI 브리핑", "Naver AI 탭"]
 KINDS = ["추천 목록", "본문 참고", "출처 표기", "확인 필요"]
 KIND_NOTE = {
-    "추천 목록": "병원을 묻는 질문에 답변이 병원 이름을 후보로 직접 제시",
+    "추천 목록": "병원을 묻는 질문에 답변이 병원 이름을 후보로 직접 제시(이름에 링크가 걸린 경우 포함)",
     "본문 참고": "정보형 답변 본문이 병원 이름과 자료를 근거로 소개",
     "출처 표기": "답변 옆 출처 칩·링크·영상 카드 이름으로만 병원 이름이 표시",
-    "확인 필요": "다른 병원과 섞였을 수 있어 집계에서 따로 둔 답변",
+    "확인 필요": "다른 병원 정보가 섞여 있어 집계에서 따로 둔 답변",
 }
 
 
@@ -52,32 +52,60 @@ def _own_urls(rows: list[dict[str, str]], domain: str) -> set[str]:
         for url in row.get("인용 출처", "").split(" | "):
             host = urllib.parse.urlsplit(url.strip()).hostname or ""
             if host.removeprefix("www.") == domain or host.endswith("." + domain):
-                out.add(url.strip().split("#")[0])
+                out.add(_norm_url(url))
     return out
 
 
+def _norm_url(url: str) -> str:
+    """같은 글을 하나로 묶는 주소 표기. 인코딩, www, http/https, 끝의 '/', # 뒤는 무시하고 ? 뒤(게시판 글 번호)는 남깁니다."""
+    text = urllib.parse.unquote(url.strip()).split("#")[0].rstrip("/")
+    return re.sub(r"^https?://(www\.)?", "https://", text)
+
+
+NAME_LINK = 14  # 링크 글자가 병원 이름에 이 정도만 더 붙은 길이면(지역, 예약 등) 이름에 링크를 건 것으로 봅니다
+PAGE_WORDS = ("블로그", "칼럼", "건강", "안내", "자료", "홈페이지")  # 이런 말이 붙은 링크는 병원이 아니라 병원 글을 가리킵니다
+
+
 def mention_kind(text: str, brand: str) -> tuple[str, list[str]]:
-    """브랜드가 답변 어디에 나왔는지로 언급 유형을 가립니다(본문 / 출처 칩 / 링크 이름)."""
+    """브랜드가 답변 어디에 나왔는지. body: 본문 글자, name: 이름에 건 링크뿐, source: 글 제목 링크·출처 칩·영상 카드뿐."""
     kinds = []
     for match in re.finditer(re.escape(brand), text):
         start, end = match.start(), match.end()
         before, after = text[max(0, start - 3) : start], text[end : end + 8]
+        opened = re.search(r"\[([^\[\]\n]{0,120})$", text[max(0, start - 120) : start])
+        closed = re.match(r"([^\]\n]{0,40})\]\(", text[end : end + 60])
         if "\u2060" in before or re.match(r"\s*(\+\d+)?\[\[", after) or 'data-text="' in text[max(0, start - 12) : start]:
             kinds.append("chip")
-        elif re.search(r"\[[^\[\]\n]{0,120}$", text[max(0, start - 120) : start]) and re.match(
-            r"[^\]\n]{0,40}\]\(", text[start : start + 60]
-        ):
-            kinds.append("link")
-        elif "youtube.com/" in text[max(0, start - 120) : start] or "조회수" in text[end : end + 40]:
+        elif opened and closed:
+            # [참포도나무병원](주소) 는 답변이 병원을 직접 부른 것이고, [글 제목 - 참포도나무병원](주소) 는 출처 글의 제목입니다.
+            extra = opened[1] + closed[1]
+            kinds.append("name_link" if len(extra) <= NAME_LINK and not any(word in extra for word in PAGE_WORDS) else "link")
+        elif re.match(r"[^\n]{0,80}조회수", text[end : end + 90]):
             kinds.append("video")  # 답변에 붙은 영상 카드의 제목
         else:
             kinds.append("body")
     if not kinds:
         return "none", kinds
-    return ("body" if "body" in kinds else "source"), kinds
+    return ("body" if "body" in kinds else "name" if "name_link" in kinds else "source"), kinds
 
 
-def classify_mentions(rows: list[dict[str, str]], brand: str, mix_text: str = "", mix_sources: str = "") -> list[dict[str, Any]]:
+def judgment_key(day: str, channel: str, prompt_id: str) -> str:
+    return f"{day}|{channel}|{prompt_id}"
+
+
+def classify_mentions(
+    rows: list[dict[str, str]],
+    brand: str,
+    mix_text: str = "",
+    mix_sources: str = "",
+    judged: dict[str, str] | None = None,
+    day: str = "",
+) -> list[dict[str, Any]]:
+    """병원명이 언급된 응답의 유형.
+
+    규칙으로 먼저 나누고, 추천 질문 가운데 규칙만으로 정하기 어려운 응답(이름에 링크만 걸린 응답, 다른 병원 정보가
+    섞였을 수 있는 응답)은 needs_read 로 표시합니다. 그 응답은 원문을 읽고 judgments.json 에 적은 유형이 우선합니다.
+    """
     out = []
     for row in rows:
         if not _true(row.get("언급 여부", "")):
@@ -88,12 +116,19 @@ def classify_mentions(rows: list[dict[str, str]], brand: str, mix_text: str = ""
         mix = bool(mix_text and re.search(mix_text, flat)) or bool(
             mix_sources and re.search(mix_sources, row.get("인용 출처", ""))
         )
+        recommend = row.get("카테고리") == "추천"
         if where == "none" or mix:
-            kind = "확인 필요"  # 본문에 이름이 없거나 다른 병원과 섞였을 수 있는 답변(사람이 원문 확인)
+            kind = "확인 필요"  # 본문에 이름이 없거나 다른 병원과 섞였을 수 있는 답변(원문 확인)
         elif where == "body":
-            kind = "추천 목록" if row.get("카테고리") == "추천" else "본문 참고"
+            kind = "추천 목록" if recommend else "본문 참고"
+        elif where == "name" and recommend:
+            kind = "추천 목록"  # 후보 목록에서 병원 이름에 링크를 건 답변. '자세한 내용은 ○○ 블로그' 같은 안내와 섞여 있어 원문을 읽습니다.
         else:
             kind = "출처 표기"
+        needs_read = recommend and (kind == "확인 필요" or where == "name")
+        read = (judged or {}).get(judgment_key(day, row["분석 모델"], row["프롬프트 ID"]))
+        if read in KINDS:
+            kind = read
         out.append(
             {
                 "channel": row["분석 모델"],
@@ -105,9 +140,74 @@ def classify_mentions(rows: list[dict[str, str]], brand: str, mix_text: str = ""
                 "kind": kind,
                 "hits": hits,
                 "mix": mix,
+                "needs_read": needs_read,
+                "read": read in KINDS,
             }
         )
     return out
+
+
+def judgments(folder: Path) -> dict[str, str]:
+    """원문을 읽고 정한 언급 유형. '날짜|AI|질문 ID' → 유형."""
+    return _read_json(folder, "judgments.json") or {}
+
+
+def unread(folder: Path, days: list[str], brand: str, mix: dict[str, str]) -> list[dict[str, Any]]:
+    """원문을 읽어야 하는데 아직 judgments.json 에 없는 응답."""
+    judged = judgments(folder)
+    out = []
+    for day in days:
+        for item in classify_mentions(_rows(folder, day), brand, mix.get("text", ""), mix.get("sources", ""), judged, day):
+            if item["needs_read"] and not item["read"]:
+                out.append({**item, "day": day})
+    return out
+
+
+def _host(url: str) -> str:
+    return (urllib.parse.urlsplit(url.strip()).hostname or "").removeprefix("www.")
+
+
+def _cites(row: dict[str, str], domains: list[str]) -> bool:
+    hosts = {_host(url) for url in row.get("인용 출처", "").split(" | ") if url.strip()}
+    return any(host == domain or host.endswith("." + domain) for host in hosts for domain in domains)
+
+
+def domain_counts(rows: list[dict[str, str]], brands: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """병원별 인용 응답 수를 응답 단위로 다시 셉니다.
+
+    Soha 화면 값은 하위 도메인별 수를 더한 것이라 한 응답이 두 번 세어질 수 있습니다. 등록 주소가 인용 0건인 병원은
+    이름이 같은 다른 주소(.com 과 .co.kr)가 인용됐는지도 봅니다.
+    """
+    out, notes = [], []
+    for item in brands:
+        domains = [entry["domain"] for entry in item.get("domains") or []] or [item["domain"]]
+        count = sum(1 for row in rows if _cites(row, domains))
+        out.append(
+            {
+                "name": item["name"],
+                "domain": item["domain"],
+                "domains": domains,
+                "urls": item.get("urlCount"),
+                "exposures": count,
+                "soha_exposures": item.get("exposureCount"),
+                "own": item.get("isMine", False),
+            }
+        )
+        if count:
+            continue
+        label = item["domain"].split(".")[0]
+        twins: Counter = Counter()
+        for row in rows:
+            hosts = {_host(url) for url in row.get("인용 출처", "").split(" | ") if url.strip()}
+            for host in {host for host in hosts if label in host.split(".") and not any(host.endswith(d) for d in domains)}:
+                twins[".".join(host.split(".")[host.split(".").index(label) :])] += 1
+        if twins:
+            other, seen = twins.most_common(1)[0]
+            notes.append({"name": item["name"], "registered": item["domain"], "cited": other, "count": seen})
+    out.sort(key=lambda entry: -entry["exposures"])
+    for rank, entry in enumerate(out, 1):
+        entry["rank"] = rank
+    return out, notes
 
 
 def _quarter_end_run(runs: list[dict[str, Any]], last: str) -> dict[str, Any] | None:
@@ -161,8 +261,11 @@ def soha_part(folder: Path, quarter: str, brand: str, mix: dict[str, str]) -> di
         if name in before or name in after
     ]
 
-    mentions = classify_mentions(_rows(folder, last["date"]), brand, mix.get("text", ""), mix.get("sources", ""))
-    base_mentions = classify_mentions(_rows(folder, first["date"]), brand, mix.get("text", ""), mix.get("sources", ""))
+    judged = judgments(folder)
+    mentions = classify_mentions(_rows(folder, last["date"]), brand, mix.get("text", ""), mix.get("sources", ""), judged, last["date"])
+    base_mentions = classify_mentions(
+        _rows(folder, first["date"]), brand, mix.get("text", ""), mix.get("sources", ""), judged, first["date"]
+    )
     by_kind = Counter(item["kind"] for item in mentions)
     matrix = {name: Counter(item["kind"] for item in mentions if item["channel"] == name) for name in CHANNELS}
 
@@ -193,31 +296,31 @@ def soha_part(folder: Path, quarter: str, brand: str, mix: dict[str, str]) -> di
     }
     if latest:
         ranking = latest.get("sources", {}).get("summary", {}).get("domainRanking") or {}
-        out["domains"] = [
-            {
-                "name": item["name"],
-                "domain": item["domain"],
-                "urls": item["urlCount"],
-                "exposures": item["exposureCount"],
-                "rank": item["rank"],
-                "own": item["isMine"],
-            }
-            for item in ranking.get("brands", [])
-        ]
+        latest_rows = _rows(folder, latest.get("date", ""))
+        out["domains"], out["domain_notes"] = domain_counts(latest_rows, ranking.get("brands", []))
         out["domains_date"] = latest.get("date")
+        rivals = [item for item in out["domains"] if not item["own"]]
         topics = (latest.get("competitors", {}).get("citations") or {}).get("topics", [])
-        out["topics"] = [
-            {
-                "name": topic["name"],
-                "answers": topic["answerCount"],
-                "own": topic["ownCitedAnswers"],
-                "rate": topic["ownRate"],
-                "leader": (topic.get("leader") or {}).get("name"),
-                "leader_rate": (topic.get("leader") or {}).get("rate"),
-                "standing": topic.get("standing"),
-            }
-            for topic in topics
-        ]
+        out["topics"] = []
+        for topic in topics:
+            leader = topic.get("leader") or {}
+            # 1위가 여러 곳이면 Soha 는 한 곳만 보여 줍니다. 응답 단위로 다시 세어 같은 수인 병원을 함께 적습니다.
+            asked = [row for row in latest_rows if row.get("카테고리") == topic["name"] and not row["분석 모델"].startswith("Naver")]
+            counts = {item["name"]: sum(1 for row in asked if _cites(row, item["domains"])) for item in rivals}
+            top = max(counts.values(), default=0)
+            tied = [name for name, count in counts.items() if count == top]
+            names = tied if top and top == leader.get("citedAnswers") else [leader.get("name")]
+            out["topics"].append(
+                {
+                    "name": topic["name"],
+                    "answers": topic["answerCount"],
+                    "own": topic["ownCitedAnswers"],
+                    "rate": topic["ownRate"],
+                    "leader": "·".join(name for name in names if name) or None,
+                    "leader_rate": leader.get("rate"),
+                    "standing": topic.get("standing"),
+                }
+            )
     return out
 
 
@@ -295,28 +398,37 @@ def google_part(folder: Path, quarter: str) -> dict[str, Any]:
 def notion_part(folder: Path, quarter: str) -> dict[str, Any]:
     data = _read_json(folder, "notion.json")
     if not data:
-        return {"error": "콘텐츠 플래너를 읽지 못했습니다."}
+        return {"error": "플래너를 읽지 못했습니다."}
     start, end = quarter_source.quarter_range(quarter)
     first = date.fromisoformat(data["start"][:10]) if data.get("start") else start
     months = quarter_source.months(min(first, start), end)
-    published = data.get("published", {})
+    published, planned = data.get("published", {}), data.get("planned", {})
     kinds = sorted(
         {kind for counts in published.values() for kind in counts},
         key=lambda kind: ["롱폼", "숏폼", "네이버", "엔티티", kind].index(kind),
     )
     in_quarter = quarter_source.months(start, end)
-    quarter_counts = Counter()
+    quarter_counts, quarter_planned = Counter(), Counter()
     for month in in_quarter:
         quarter_counts.update(published.get(month, {}))
+        quarter_planned.update(planned.get(month, {}))
     return {
         "start": data.get("start"),
+        "as_of": data.get("as_of"),
         "kinds": kinds,
         "months": [
-            {"month": month, "counts": published.get(month, {}), "total": sum(published.get(month, {}).values())}
+            {
+                "month": month,
+                "counts": published.get(month, {}),
+                "total": sum(published.get(month, {}).values()),
+                "planned": sum(planned.get(month, {}).values()) if month in in_quarter else 0,
+                "planned_counts": planned.get(month, {}) if month in in_quarter else {},
+            }
             for month in months
         ],
         "quarter": dict(quarter_counts),
         "quarter_total": sum(quarter_counts.values()),
+        "quarter_planned": sum(quarter_planned.values()),
         "to_date": sum(sum(counts.values()) for month, counts in published.items() if month <= end.isoformat()[:7]),
     }
 
@@ -345,10 +457,6 @@ def ko(channel: str) -> str:
     return CHANNEL_KO.get(channel, channel)
 
 
-def _norm_url(url: str) -> str:
-    return urllib.parse.unquote(url).split("#")[0].split("?")[0].rstrip("/").replace("://www.", "://")
-
-
 def _published(folder: Path, domain: str) -> dict[str, dict[str, str]]:
     """플래너에서 발행 완료된 글 가운데 자사 도메인 주소가 적힌 글. 주소 → 유형·제목·발행월."""
     notion = _read_json(folder, "notion.json") or {}
@@ -357,11 +465,88 @@ def _published(folder: Path, domain: str) -> dict[str, dict[str, str]]:
         for kind, title, url in rows:
             if url and domain in url:
                 out[_norm_url(url)] = {"kind": kind, "title": title, "month": month}
+    for current, written in (notion.get("moved") or {}).items():  # 플래너 주소가 지금은 다른 주소로 넘어가는 글
+        if _norm_url(written) in out:
+            out[_norm_url(current)] = out[_norm_url(written)]
     return out
 
 
 def _short_title(title: str) -> str:
     return re.split(r"\s*[|｜]\s*", title)[0].strip()
+
+
+NOT_SHOWN = "노출되지 않았습니다"  # Google AI 개요가 뜨지 않은 질문에 Soha 가 넣는 문구
+
+
+def _shown(row: dict[str, str]) -> bool:
+    text = row.get("응답 텍스트", "").strip()
+    return bool(text) and NOT_SHOWN not in text[:60]
+
+
+def _median(values: list[float]) -> float:
+    ordered = sorted(values)
+    middle = len(ordered) // 2
+    return ordered[middle] if len(ordered) % 2 else (ordered[middle - 1] + ordered[middle]) / 2
+
+
+def collection(folder: Path, days: list[str], expected: int) -> dict[str, Any]:
+    """회차마다 응답이 다 수집됐는지, AI 별 응답당 수집 출처 수가 달라졌는지 봅니다.
+
+    incomplete: 질문 수보다 응답이 적게 수집된 회차·AI.
+    source_gaps: 평소에는 거의 모든 응답에 출처가 붙는 AI 인데 그 회차만 출처가 거의 없는 경우.
+    shifts: 응답당 출처 수가 앞뒤 세 회차를 놓고 봐도 계속 달라진 시점(수집 조건이 바뀐 것으로 봅니다).
+    """
+    table: dict[str, dict[str, dict[str, float]]] = {}
+    for day in days:
+        per: dict[str, Counter] = defaultdict(Counter)
+        for row in _rows(folder, day):
+            item = per[row["분석 모델"]]
+            item["answered"] += bool(row.get("응답 텍스트", "").strip())
+            item["shown"] += _shown(row)
+            urls = [url for url in row.get("인용 출처", "").split(" | ") if url.strip()]
+            item["with_sources"] += bool(urls)
+            item["sources"] += len(urls)
+        table[day] = {name: dict(values) for name, values in per.items()}
+    incomplete, gaps, shifts = [], [], []
+    for day in days:
+        short = [
+            {"channel": name, "answered": int(table[day][name].get("answered", 0)), "expected": expected}
+            for name in CHANNELS
+            if name in table[day] and table[day][name].get("answered", 0) < expected
+        ]
+        if short:
+            incomplete.append({"date": day, "answers": sum(int(v.get("answered", 0)) for v in table[day].values()), "channels": short})
+    for name in CHANNELS:
+        have = [day for day in days if table[day].get(name, {}).get("shown")]
+        ratios = {day: table[day][name].get("with_sources", 0) / table[day][name]["shown"] for day in have}
+        if len(ratios) >= 4 and _median(list(ratios.values())) >= 0.6:
+            usual = _median(list(ratios.values()))
+            for day in have:
+                if ratios[day] < usual * 0.3:
+                    gaps.append(
+                        {
+                            "date": day,
+                            "channel": name,
+                            "with_sources": int(table[day][name].get("with_sources", 0)),
+                            "shown": int(table[day][name]["shown"]),
+                        }
+                    )
+        skip = {gap["date"] for gap in gaps if gap["channel"] == name}
+        series = [
+            (day, table[day][name]["sources"] / table[day][name]["with_sources"])
+            for day in have
+            if table[day][name].get("with_sources") and day not in skip
+        ]
+        index = 2
+        while index <= len(series) - 3:
+            was = _median([value for _, value in series[max(0, index - 3) : index]])
+            now = [value for _, value in series[index : index + 3]]
+            if was and (min(now) / was >= 1.4 or max(now) / was <= 0.65):
+                shifts.append({"date": series[index][0], "channel": name, "before": round(was, 1), "after": round(_median(now), 1)})
+                index += 3
+            else:
+                index += 1
+    return {"incomplete": incomplete, "source_gaps": gaps, "shifts": sorted(shifts, key=lambda item: item["date"])}
 
 
 def soha_more(folder: Path, quarter: str, brand: str, mix: dict[str, str], logic_from: str = "") -> dict[str, Any]:
@@ -374,6 +559,37 @@ def soha_more(folder: Path, quarter: str, brand: str, mix: dict[str, str], logic
     before = [day for day in days if max(prev_start.isoformat(), logic_from) <= day < start.isoformat()]
     base, last, prev = before[-1], inside[-1], inside[-2]
     published = _published(folder, domain)
+    judged = judgments(folder)
+    by_day = {run["analysisDate"]: run for run in data["runs"]}
+
+    def classify(day: str) -> list[dict[str, Any]]:
+        return classify_mentions(_rows(folder, day), brand, mix.get("text", ""), mix.get("sources", ""), judged, day)
+
+    # 회차별 추이(비교 구간 + 이번 분기)와 구간 평균. 한 회차끼리 비교하면 그 회차가 유독 높거나 낮을 때 결과가 달라집니다.
+    trend_all = []
+    for day in [*before, *inside]:
+        stats, summary = by_day[day].get("stats", {}), by_day[day].get("sourceSummary", {})
+        trend_all.append(
+            {
+                "date": day,
+                "before": day < start.isoformat(),
+                "coverage": stats.get("queryCoverageRate"),
+                "covered": stats.get("coveredQueryCount"),
+                "answers": stats.get("totalQueries"),
+                "cited": summary.get("selfCitationCount"),
+                "own_urls": len(_own_urls(_rows(folder, day), domain)),
+            }
+        )
+
+    def average(items: list[dict[str, Any]], field: str) -> float | None:
+        values = [item[field] for item in items if item[field] is not None]
+        return sum(values) / len(values) if values else None
+
+    period = {
+        key: {field: average([item for item in trend_all if item["before"] is flag], field) for field in ("coverage", "cited", "own_urls")}
+        for key, flag in (("before", True), ("after", False))
+    }
+    expected = by_day[last].get("stats", {}).get("totalTrackedQueries") or 0
 
     # 미노출 질문(마지막 회차)
     covered: dict[str, bool] = defaultdict(bool)
@@ -394,6 +610,9 @@ def soha_more(folder: Path, quarter: str, brand: str, mix: dict[str, str], logic
                 item["answers"] += 1
                 item["exposed"] += _true(row.get("인용 및 언급 여부", ""))
                 item["mentioned"] += _true(row.get("언급 여부", ""))
+                if _shown(row):  # 답변이 실제로 뜬 응답만 따로(Google AI 개요는 뜨지 않는 질문이 있습니다)
+                    item["shown"] += 1
+                    item["shown_exposed"] += _true(row.get("인용 및 언급 여부", ""))
         return {name: dict(values) for name, values in table.items()}
 
     was, now = quarter_channels(before), quarter_channels(inside)
@@ -410,9 +629,9 @@ def soha_more(folder: Path, quarter: str, brand: str, mix: dict[str, str], logic
     channel_cited_runs: dict[str, list[int]] = defaultdict(list)
     for day in [*before[:-1], base, *inside]:
         rows = _rows(folder, day)
-        items = classify_mentions(rows, brand, mix.get("text", ""), mix.get("sources", ""))
+        items = classify(day)
         kinds_by_run[day] = dict(Counter(item["kind"] for item in items))
-        rec_by_run[day] = [item for item in items if item["kind"] == "추천 목록" and not item["mix"]]
+        rec_by_run[day] = [item for item in items if item["kind"] == "추천 목록"]
         per_channel: Counter = Counter()
         for row in rows:
             per_channel[row["분석 모델"]] += _true(row.get("인용 여부", ""))
@@ -473,7 +692,7 @@ def soha_more(folder: Path, quarter: str, brand: str, mix: dict[str, str], logic
         }
 
     def by_channel(day: str) -> dict[str, dict[str, int]]:
-        items = classify_mentions(_rows(folder, day), brand, mix.get("text", ""), mix.get("sources", ""))
+        items = classify(day)
         return {name: dict(Counter(item["kind"] for item in items if item["channel"] == name)) for name in CHANNELS}
 
     return {
@@ -490,6 +709,13 @@ def soha_more(folder: Path, quarter: str, brand: str, mix: dict[str, str], logic
         "top_pages": top_pages,
         "cited_pages": len(cited),
         "cited_published_pages": sum(1 for page in cited if page in published),
+        "trend_all": trend_all,
+        "period": period,
+        "collection": collection(folder, [*before, *inside], expected),
+        "duplicates": [day for day in data.get("duplicates", []) if day in before or day in inside],
+        "unread": len(unread(folder, [*before, *inside], brand, mix)),
+        "recommend_often": sum(1 for row in rec_rows if row["runs"] >= 10),
+        "recommend_never": [row["question"] for row in rec_rows if not row["runs"]],
         "own_answers": own_answers,
         "published_answers": published_answers,
         "kinds_by_run": kinds_by_run,
@@ -521,6 +747,7 @@ def google_more(folder: Path, quarter: str, domain: str) -> dict[str, Any]:
                 "ours_pages": len(ours),
                 "rest": sum(row["clicks"] for row in rest),
                 "rest_impressions": sum(row["impressions"] for row in rest),
+                "total": sum(row["clicks"] for row in data[month]["page"]),
             }
         )
 
@@ -572,7 +799,7 @@ def google_more(folder: Path, quarter: str, domain: str) -> dict[str, Any]:
     ]
     return {
         "groups": groups,
-        "published_urls": len(published),
+        "published_urls": len({id(record) for record in published.values()}),
         "ours_top": ours_top,
         "compare": {
             "from": months[1] if len(months) > 1 else months[0],

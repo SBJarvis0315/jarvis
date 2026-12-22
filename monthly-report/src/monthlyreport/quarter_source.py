@@ -8,7 +8,8 @@
   soha-latest.json    마지막 회차의 출처 순위·경쟁사 비교(소하 화면 숫자 그대로)
   soha-csv/<날짜>.csv  회차별 답변 원문·인용 출처(소하 '프롬프트 > 다운로드' 와 같은 파일)
   google.json         Search Console 월별 클릭·노출, 브랜드/비브랜드 검색어, 분기 상위 글·검색어
-  notion.json         콘텐츠 플래너 월별 발행 수, 프로젝트 시작일
+  google-pages.json   월별 글 단위·검색어 단위 클릭·노출(직전 분기 뒤 두 달 + 이번 분기)
+  notion.json         피드백 플래너 월별 발행 완료·예정 수, 발행 글 주소, 프로젝트 시작일
 """
 
 from __future__ import annotations
@@ -22,6 +23,8 @@ from collections import defaultdict
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
+
+import requests
 
 from . import google_source, notion_source, soha_source, tables
 
@@ -61,18 +64,21 @@ def months(first: date, last: date) -> list[str]:
 # ── 소하 ────────────────────────────────────────────────────────────────────
 
 
-def _runs_by_day(session: soha_source.Session, first: date, last: date) -> list[dict[str, Any]]:
-    """그 기간의 분석 회차. 같은 날 두 번 돌렸으면 나중에 끝난 회차 하나만 씁니다."""
+def _runs_by_day(session: soha_source.Session, first: date, last: date) -> tuple[list[dict[str, Any]], list[str]]:
+    """그 기간의 분석 회차와, 같은 날 두 번 이상 돌린 날짜. 같은 날은 나중에 끝난 회차 하나만 씁니다."""
     runs = soha_source._pages(session, "soha_list_analysis_runs", "offset",
                               **{"from": first.isoformat(), "to": last.isoformat()})
     picked: dict[str, dict[str, Any]] = {}
+    repeated: set[str] = set()
     for run in runs:
         day = str(run.get("analysisDate", ""))
         if not first.isoformat() <= day <= last.isoformat() or not run.get("finalizedAt"):
             continue
+        if day in picked:
+            repeated.add(day)
         if day not in picked or str(run["finalizedAt"]) > str(picked[day]["finalizedAt"]):
             picked[day] = run
-    return [picked[day] for day in sorted(picked)]
+    return [picked[day] for day in sorted(picked)], sorted(repeated)
 
 
 def collect_soha(client: str, quarter: str, folder: Path) -> dict[str, Any]:
@@ -87,7 +93,7 @@ def collect_soha(client: str, quarter: str, folder: Path) -> dict[str, Any]:
     if len(sites) != 1:
         raise soha_source.SohaAccessError("소하 연결이 사이트 하나로 고정돼 있지 않습니다.")
     site = sites[0]
-    runs = _runs_by_day(session, compare_start, end)
+    runs, repeated = _runs_by_day(session, compare_start, end)
     if not any(start.isoformat() <= run["analysisDate"] for run in runs):
         raise soha_source.SohaAccessError(f"소하에 {quarter} 분석 회차가 없습니다.")
     for run in runs:
@@ -115,7 +121,7 @@ def collect_soha(client: str, quarter: str, folder: Path) -> dict[str, Any]:
                                 text=True, timeout=1800)
         problems += [line[5:].strip() for line in result.stdout.splitlines() if line.startswith("STOP ")]
     data = {"quarter": quarter, "site": {"id": site["id"], "domain": site.get("domain", "")},
-            "runs": runs, "problems": problems}
+            "runs": runs, "duplicates": repeated, "problems": problems}
     (folder / "soha-runs.json").write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
     (folder / "soha-latest.json").write_text(json.dumps(latest, ensure_ascii=False, indent=1), encoding="utf-8")
     return {"runs": len(runs), "csv": len(list(csv_dir.glob("*.csv"))), "problems": problems,
@@ -130,9 +136,12 @@ def _query(account: google_source.Account, prop: str, body: dict[str, Any]) -> l
     return account.call("POST", url, json=body).get("rows", [])
 
 
+SETTLE_DAYS = 2  # Search Console 은 최근 이틀 수치가 뒤에 더 늘어납니다. 그 전날까지만 씁니다.
+
+
 def collect_google(domain: str, quarter: str, brand_terms: list[str], wanted: str = "",
-                   history: int = 15) -> dict[str, Any]:
-    """월별 클릭·노출(최근 history 개월), 브랜드/비브랜드 검색어 월별 클릭·노출, 분기 상위 글·검색어."""
+                   history: int = 15, today: date | None = None) -> dict[str, Any]:
+    """월별 클릭·노출(최근 history 개월), 브랜드/비브랜드 검색어 월별 클릭·노출, 분기 상위 글·검색어, 월별 글 단위 성과."""
     found = google_source.accounts()
     domain = tables.bare_domain(domain)
     candidates: dict[str, google_source.Account] = {}
@@ -147,6 +156,7 @@ def collect_google(domain: str, quarter: str, brand_terms: list[str], wanted: st
         return {"error": f"Search Console 속성을 하나로 정하지 못했습니다: {sorted(candidates) or '없음'}"}
     prop, account = next(iter(candidates.items()))
     start, end = quarter_range(quarter)
+    end = min(end, (today or date.today()) - timedelta(days=SETTLE_DAYS))
     first = date(end.year, end.month, 1)
     for _ in range(history - 1):
         first = date(first.year - (first.month == 1), (first.month - 2) % 12 + 1, 1)
@@ -174,36 +184,77 @@ def collect_google(domain: str, quarter: str, brand_terms: list[str], wanted: st
     queries = _query(account, prop, {**q_span, "dimensions": ["query"], "rowLimit": 15,
                                      "dimensionFilterGroups": [{"groupType": "and", "filters": [
                                          {"dimension": "query", "operator": "excludingRegex", "expression": regex}]}]})
+    # 글 단위·검색어 단위 월별 성과: 직전 분기 뒤 두 달부터. 글은 전부 받습니다(상위만 받으면 합계가 모자랍니다).
+    by_month: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    for month in [*months(*quarter_range(previous_quarter(quarter)))[-2:], *months(start, end)]:
+        year, number = int(month[:4]), int(month[5:])
+        month_end = min(date(year + (number == 12), number % 12 + 1, 1) - timedelta(days=1), end)
+        window = {"startDate": f"{month}-01", "endDate": month_end.isoformat(), "dataState": "all"}
+        by_month[month] = {
+            name: [{"key": row["keys"][0], "clicks": row["clicks"], "impressions": row["impressions"],
+                    "position": round(row["position"], 1)}
+                   for row in _query(account, prop, {**window, "dimensions": [name], "rowLimit": limit})]
+            for name, limit in (("page", 25000), ("query", 500))
+        }
     return {"property": prop, "brand_terms": brand_terms, "total": total, "brand": brand, "nonbrand": nonbrand,
-            "quarter_pages": pages, "quarter_queries": queries, "last_day": total["last_day"]}
+            "quarter_pages": pages, "quarter_queries": queries, "last_day": total["last_day"], "by_month": by_month}
 
 
 # ── 노션 ────────────────────────────────────────────────────────────────────
 
 
-def collect_notion(client: str) -> dict[str, Any]:
-    """콘텐츠 플래너의 월별·유형별 발행 수와 프로젝트 시작일. 발행일은 '발행 예정일'(없으면 작업년월) 기준입니다."""
+def _moved(urls: list[str], domain: str) -> dict[str, str]:
+    """플래너에 적힌 주소가 지금은 다른 주소로 넘어가는 글. 지금 주소 → 플래너 주소."""
+    out: dict[str, str] = {}
+    session = requests.Session()
+
+    def same(url: str) -> str:  # 끝의 '/', www, 인코딩 차이는 같은 주소로 봅니다
+        return urllib.parse.unquote(url).split("#")[0].rstrip("/").replace("://www.", "://")
+
+    for url in urls:
+        try:
+            reply = session.head(url, allow_redirects=True, timeout=15)
+        except requests.RequestException:
+            continue
+        host = (urllib.parse.urlsplit(reply.url).hostname or "").removeprefix("www.")
+        if reply.ok and reply.history and host == domain and same(reply.url) != same(url):
+            out[reply.url] = url
+    return out
+
+
+def collect_notion(client: str, domain: str = "") -> dict[str, Any]:
+    """피드백 플래너의 월별·유형별 발행 완료 수와 아직 발행 전인 수, 발행 글 주소, 프로젝트 시작일.
+
+    콘텐츠 플래너는 월말 보고 때 채워져 분기 도중에는 빠진 글이 있습니다. 피드백 플래너가 없을 때만 씁니다.
+    발행 월은 '발행 예정일'(없으면 작업년월) 기준이고, 월이 정해지지 않은 행은 세지 않습니다.
+    """
     notion = notion_source.client()
     official, page = notion_source.find_project(notion, client)
     planners = notion_source.find_planners(notion, page)
     facts = notion_source.project_facts(notion, page)
+    source = "feedback" if planners.get("feedback") else "content"
     counts: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    planned: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
     titles: dict[str, list[list[str]]] = defaultdict(list)
-    for row in notion.rows(planners["content"]):
+    for row in notion.rows(planners[source]):
         props = row["properties"]
-        if notion_source.plain(props.get("진행 상황")) not in notion_source.DONE:
-            continue
-        kind = notion_source.plain(props.get("유형")) or "기타"
+        kind = notion_source.plain(props.get("유형"))
         day = notion_source.plain(props.get("발행 예정일"))[:10]
         month = day[:7] if re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) else notion_source.work_month(
             notion_source.plain(props.get("작업년월")))
-        if not month:
+        if not month or not kind:
+            continue
+        if notion_source.plain(props.get("진행 상황")) not in notion_source.DONE:
+            planned[month][kind] += 1
             continue
         counts[month][kind] += 1
         titles[month].append([kind, notion_source.plain(props.get("제목")), notion_source.plain(props.get("URL"))])
-    return {"client": official, "start": facts["start"],
+    domain = tables.bare_domain(domain) if domain else ""
+    own = [url for rows in titles.values() for _, _, url in rows if domain and domain in url]
+    return {"client": official, "start": facts["start"], "source": source, "as_of": date.today().isoformat(),
             "published": {month: dict(kinds) for month, kinds in sorted(counts.items())},
-            "titles": dict(titles)}
+            "planned": {month: dict(kinds) for month, kinds in sorted(planned.items())},
+            "titles": dict(titles), "moved": _moved(own, domain) if domain else {}}
 
 
 def collect(client: str, quarter: str, folder: Path, brand_terms: list[str], domain: str = "") -> dict[str, Any]:
@@ -214,9 +265,12 @@ def collect(client: str, quarter: str, folder: Path, brand_terms: list[str], dom
     report["soha"] = soha
     site_domain = domain or json.loads((folder / "soha-runs.json").read_text(encoding="utf-8"))["site"]["domain"]
     google = collect_google(site_domain, quarter, brand_terms)
+    by_month = google.pop("by_month", None)
     (folder / "google.json").write_text(json.dumps(google, ensure_ascii=False, indent=1), encoding="utf-8")
+    if by_month:
+        (folder / "google-pages.json").write_text(json.dumps(by_month, ensure_ascii=False), encoding="utf-8")
     report["google"] = google.get("error") or google["property"]
-    notion = collect_notion(client)
+    notion = collect_notion(client, site_domain)
     (folder / "notion.json").write_text(json.dumps(notion, ensure_ascii=False, indent=1), encoding="utf-8")
     report["notion"] = {"start": notion["start"], "months": len(notion["published"])}
     return report
