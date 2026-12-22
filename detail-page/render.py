@@ -467,21 +467,6 @@ RESET = (".dp :is(h1,h2,h3,h4,h5,h6,p,ul,ol,li,blockquote,figure,table,thead,tbo
 CSS = (ROOT / "template.css").read_text()
 JS = (ROOT / "template.js").read_text()
 
-
-def motion_assets() -> tuple[str, str]:
-    """모션 시범판: 검증해 둔 vendor 라이브러리를 전역을 건드리지 않게 감싸 넣는다 (vendor/VENDOR.md)."""
-    v = ROOT / "vendor"
-    rd = lambda n: (v / n).read_text()
-    libs = ("window.__dpMotion=(function(){var M={},w=window,had='GreenSockGlobals' in w,g=w.GreenSockGlobals;w.GreenSockGlobals={};"
-            "(function(){var module={exports:{}},exports=module.exports,define;" + rd("gsap.min.js") + "\n;M.gsap=exports.gsap||exports.default})();"
-            "var hg='gsap' in w,tg=w.gsap;w.gsap=undefined;"
-            "(function(){var module={exports:{}},exports=module.exports,define;" + rd("ScrollTrigger.min.js") + "\n;M.ScrollTrigger=exports.ScrollTrigger||exports.default})();"
-            "if(hg)w.gsap=tg;else delete w.gsap;"
-            "if(had)w.GreenSockGlobals=g;else delete w.GreenSockGlobals;"
-            "(function(){var globalThis={};" + rd("lenis.min.js") + "\n;M.Lenis=globalThis.Lenis})();"
-            "(function(){" + rd("swiper-bundle.min.js") + "\n;M.Swiper=Swiper})();"
-            "return M})();")
-    return (ROOT / "motion.css").read_text(), libs + "\n" + (ROOT / "motion.js").read_text()
 FONTS = ('<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/wanteddev/wanted-sans@v1.0.3/packages/wanted-sans/fonts/webfonts/variable/split/WantedSansVariable.min.css">'
          '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;1,300;1,400&display=swap">')
 
@@ -499,13 +484,9 @@ def render(content: dict, embed_jsonld: bool = True) -> tuple[str, str]:
            "logo_white": f'<img class="dp-logo dp-logo-w" src="{uri}" alt="{alt}">'}
     ctx_logo_mark = f'<img src="{uri}" alt="">'
     body = "".join(RENDER[s["type"]](s, ctx) for s in content["sections"])
-    motion_css, motion_js = ("", "")
-    if content.get("motion"):
-        mc, mj = motion_assets()
-        motion_css, motion_js = mc, f"<script>{mj}</script>"
     hide = "".join(f"body:has(#dp) {sel}{{display:none!important}}" for sel in design.get("detail_page", {}).get("hide", []))
-    fragment = (f'{FONTS}<style>{scope_css(tokens + RESET + CSS)}{hide}{motion_css}</style>{jsonld(content) if embed_jsonld else ''}\n<article class="dp" id="dp">{body}\n'
-                f'<script>{JS}</script>{motion_js}</article>')
+    fragment = (f'{FONTS}<style>{scope_css(tokens + RESET + CSS)}{hide}</style>{jsonld(content) if embed_jsonld else ''}\n<article class="dp" id="dp">{body}\n'
+                f'<script>{JS}</script></article>')
     doc = (f'<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8">'
            f'<meta name="viewport" content="width=device-width,initial-scale=1">'
            f'<title>{html.escape(content["seo"]["title"])}</title>'
@@ -518,12 +499,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("content")
     ap.add_argument("-o", "--out")
-    ap.add_argument("--motion", action="store_true", help="모션 시범판(GSAP·Lenis·Swiper)으로 렌더")
     a = ap.parse_args()
     srcf = Path(a.content)
     content = json.loads(srcf.read_text())
-    if a.motion:
-        content["motion"] = True
     fragment, doc = render(content)
     out = Path(a.out) if a.out else ROOT / "out" / f"{srcf.stem}.html"
     out.parent.mkdir(parents=True, exist_ok=True)
