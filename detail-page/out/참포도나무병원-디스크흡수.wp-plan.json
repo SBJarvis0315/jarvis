@@ -1,0 +1,154 @@
+{
+  "mode": "check",
+  "client": "참포도나무병원",
+  "slug": "what-does-disc-resorption-mean",
+  "problems": [
+    "같은 주소의 글이 이미 있습니다 (ID 3200, publish, https://www.champodonamu.com/blog/what-does-disc-resorption-mean/). 그 글을 상세페이지로 바꾸려면 --into-post 3200, 새 글이면 원고의 seo.slug 를 바꾸세요."
+  ],
+  "notes": [],
+  "account": {
+    "roles": [
+      "administrator"
+    ],
+    "unfiltered_html": true,
+    "upload_files": true,
+    "publish_posts": true,
+    "edit_posts": true
+  },
+  "bridge": {
+    "ok": true,
+    "version": "1.0.1",
+    "rank_math": "1.0.285",
+    "rank_math_active": true
+  },
+  "slug_existing": {
+    "found": true,
+    "post_id": 3200,
+    "status": "publish",
+    "link": "https://www.champodonamu.com/blog/what-does-disc-resorption-mean/"
+  },
+  "category": {
+    "name": "척추질환",
+    "id": 5
+  },
+  "media": [
+    {
+      "asset": "absorb-1",
+      "alt": "찢어진 섬유륜 밖으로 나온 수핵 조각이 신경 옆에 놓인 일러스트",
+      "kb": 25
+    },
+    {
+      "asset": "absorb-2",
+      "alt": "수핵 조각 표면에 면역세포가 모여드는 일러스트",
+      "kb": 27
+    },
+    {
+      "asset": "absorb-3",
+      "alt": "수핵 조각 안으로 가는 혈관이 자라 들어가는 일러스트",
+      "kb": 30
+    },
+    {
+      "asset": "absorb-4",
+      "alt": "수핵 조각이 사라지고 신경 주변 공간이 넓어진 일러스트",
+      "kb": 25
+    },
+    {
+      "asset": "disc-1",
+      "alt": "디스크 바깥 고리가 넓게 부푼 팽윤 상태 일러스트",
+      "kb": 24
+    },
+    {
+      "asset": "disc-2",
+      "alt": "수핵이 한쪽으로 밀려 나왔지만 섬유륜 안에 있는 돌출 상태 일러스트",
+      "kb": 25
+    },
+    {
+      "asset": "disc-3",
+      "alt": "찢어진 섬유륜 밖으로 수핵이 빠져나와 신경을 누르는 탈출 상태 일러스트",
+      "kb": 27
+    },
+    {
+      "asset": "disc-4",
+      "alt": "디스크에서 떨어져 나온 수핵 조각이 따로 놓인 부골화 상태 일러스트",
+      "kb": 24
+    },
+    {
+      "asset": "posture",
+      "alt": "허리 받침이 있는 의자 일러스트",
+      "kb": 21
+    },
+    {
+      "asset": "real-center",
+      "alt": "",
+      "kb": 170
+    },
+    {
+      "asset": "real-conference",
+      "alt": "참포도나무병원 의료진 다학제 협진 회의",
+      "kb": 132
+    },
+    {
+      "asset": "real-doctor",
+      "alt": "참포도나무병원 이동엽 병원장",
+      "kb": 172
+    },
+    {
+      "asset": "real-explain",
+      "alt": "허리디스크가 흡수됐다는 말은 무슨 뜻일까?",
+      "kb": 142
+    },
+    {
+      "asset": "real-exterior",
+      "alt": "참포도나무병원 외관",
+      "kb": 287
+    },
+    {
+      "asset": "real-hero",
+      "alt": "이동엽 병원장이 진료실에서 환자와 인사하는 장면",
+      "kb": 137
+    },
+    {
+      "asset": "real-lobby",
+      "alt": "참포도나무병원 로비",
+      "kb": 104
+    },
+    {
+      "asset": "real-mri",
+      "alt": "참포도나무병원 MRI 검사실",
+      "kb": 192
+    },
+    {
+      "asset": "real-neurogait",
+      "alt": "참포도나무병원 AI 보행 분석 뉴로게이트 검사 장면",
+      "kb": 157
+    },
+    {
+      "asset": "real-or",
+      "alt": "참포도나무병원 수술실",
+      "kb": 147
+    },
+    {
+      "asset": "real-reception",
+      "alt": "참포도나무병원 접수 데스크",
+      "kb": 96
+    },
+    {
+      "asset": "real-rounds",
+      "alt": "참포도나무병원 의료진 회진",
+      "kb": 154
+    },
+    {
+      "asset": "walk",
+      "alt": "걷기 운동을 표현한 신발 일러스트",
+      "kb": 31
+    }
+  ],
+  "content_kb": 289,
+  "seo_payload_keys": [
+    "rank_math_title",
+    "rank_math_description",
+    "rank_math_focus_keyword",
+    "schema_mode",
+    "schemas"
+  ]
+}
