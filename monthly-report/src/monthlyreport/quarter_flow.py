@@ -104,11 +104,11 @@ def enqueue(notion: Client, quarter: str = "", dry: bool = False, today: date | 
     existing: set[tuple[str, str]] = set()
     for row in notion.rows(requests_queue.DATA_SOURCE):
         text = plain(row["properties"].get("집계 월"))
-        if quarter_source.is_quarter(text):
-            try:
+        try:
+            if requests_queue.kind_of(row["properties"]) == "quarter":
                 existing.add((notion_source.squash(plain(row["properties"].get("고객사"))), quarter_source.parse_quarter(text, today)))
-            except ValueError:
-                continue
+        except ValueError:
+            continue
     owner_column = requests_queue.columns(notion).get("담당자", {}).get("type") == "people"
     created, already, omitted = [], [], []
     for row in notion.rows(notion_source.PROJECTS):
@@ -128,6 +128,8 @@ def enqueue(notion: Client, quarter: str = "", dry: bool = False, today: date | 
             fields = {"고객사": {"title": [{"type": "text", "text": {"content": name}}]},
                       "집계 월": requests_queue._text(quarter), "상태": {"select": {"name": "요청"}},
                       "요청 메모": requests_queue._text("분기 리뷰 자동 생성")}
+            if "유형" in requests_queue.columns(notion):
+                fields.update(requests_queue.kind_field("quarter"))
             owners = [{"object": "user", "id": person["id"]} for person in props.get("담당자", {}).get("people", [])]
             if owner_column and owners:
                 fields["담당자"] = {"people": owners}
@@ -144,6 +146,8 @@ def enqueue(notion: Client, quarter: str = "", dry: bool = False, today: date | 
 def start(notion: Client, row: str) -> dict[str, Any]:
     """행을 '생성 중'으로 잡고, 앞서 만든 초안이 붙어 있으면 그때의 문안·판정·캡처 목록을 작업 폴더에 되돌려 놓습니다."""
     props = notion.call("GET", f"/pages/{row}")["properties"]
+    if requests_queue.kind_of(props) != "quarter":
+        raise ValueError("분기별 리포트 행이 아닙니다. 월간 리포트 행은 monthly-report 스킬의 start 로 처리합니다.")
     quarter = quarter_source.parse_quarter(plain(props.get("집계 월")))
     client, _ = notion_source.find_project(notion, plain(props.get("고객사")))
     folder = quarter_source.folder(client, quarter)
@@ -187,6 +191,7 @@ def deliver(notion: Client, row: str, client: str, quarter: str, memo_notes: lis
         "검사 결과": {"select": {"name": "확인 필요" if notes else "통과"}},
         "확인할 항목": requests_queue._text("\n".join(f"· {item}" for item in notes)),
         "집계 월": requests_queue._text(quarter),
+        **requests_queue.kind_field("quarter"),
         "생성 시각": {"date": {"start": datetime.now(requests_queue.KST).isoformat(timespec="minutes")}},
     })
     return {"row": row, "file": str(path), "size": path.stat().st_size, "notes": notes}

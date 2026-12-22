@@ -284,3 +284,24 @@ def test_answer_name_follows_what_answers_actually_write(tmp_path):
         writer.writerow({"언급 여부": "false", "응답 텍스트": "가나안과의원 가나안과의원"})
     assert quarter_flow.answer_name(tmp_path, "2026-12-21", ["가나안과의원", "가나안과", "가나안과"]) == "가나안과"
     assert quarter_flow.answer_name(tmp_path, "", ["가나안과의원", "가나안과"]) == "가나안과의원"
+
+
+def test_report_kind_follows_the_type_column_then_the_period():
+    import pytest
+
+    from monthlyreport import requests_queue
+
+    def row(kind, period):
+        return {"유형": {"type": "select", "select": {"name": kind} if kind else None},
+                "집계 월": {"type": "rich_text", "rich_text": [{"plain_text": period}] if period else []}}
+
+    assert requests_queue.kind_of(row("", "2026-11")) == "month"
+    assert requests_queue.kind_of(row("", "2026-Q4")) == "quarter"
+    assert requests_queue.kind_of(row("", "")) == "month"
+    assert requests_queue.kind_of(row("분기별 리포트", "")) == "quarter"
+    assert requests_queue.kind_of(row("분기별 리포트", "2026년 4분기")) == "quarter"
+    assert requests_queue.kind_of(row("월간 리포트", "11월")) == "month"
+    with pytest.raises(ValueError, match="분기로 적거나"):
+        requests_queue.kind_of(row("분기별 리포트", "2026-11"))
+    with pytest.raises(ValueError, match="달로 적거나"):
+        requests_queue.kind_of(row("월간 리포트", "2026-Q4"))
