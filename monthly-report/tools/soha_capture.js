@@ -1,5 +1,5 @@
 // 소하 대시보드의 '프롬프트 상세'에서 실제 답변 화면을 그대로 찍습니다(읽기만 하고 아무것도 바꾸지 않습니다).
-// 입력: 환경변수 SOHA_ID, SOHA_PW, DOMAIN, BRAND, JOBS(JSON: [{id, channel, date, question, file}])
+// 입력: 환경변수 SOHA_ID, SOHA_PW, DOMAIN, BRAND, JOBS(JSON: [{id, channel, date, question, file, top?}])
 // 출력: 한 줄에 하나씩 "SHOT {json}" 또는 "SKIP {json}", 전체 실패는 "STOP 사유". 계정 값은 출력하지 않습니다.
 const { chromium } = require('playwright');
 
@@ -29,7 +29,10 @@ const BASE = 'https://www.soha-ai.com';
         await page.goto(`${BASE}/dashboard/answer-engine-insights/prompts?prompt=${encodeURIComponent(job.id)}`, { waitUntil: 'networkidle' });
         // 다른 고객사 사이트가 열려 있으면 찍지 않습니다.
         const site = await page.locator('[data-slot="sidebar"], aside, nav').first().innerText().catch(() => '');
-        if (DOMAIN && !site.includes(DOMAIN)) return await stop(`소하 화면에 열린 사이트가 ${DOMAIN} 이 아닙니다.`);
+        // 사이드바에는 사이트 도메인 또는 사이트 이름(브랜드명)이 보입니다.
+        if (DOMAIN && !site.includes(DOMAIN) && !(BRAND && site.split('\n')[0].trim() === BRAND)) {
+          return await stop(`소하 화면에 열린 사이트가 ${DOMAIN} 이 아닙니다.`);
+        }
         const sheet = page.locator('[role="dialog"]').first();
         await sheet.waitFor({ state: 'visible', timeout: 20000 });
         const title = (await sheet.locator('header h2').first().innerText()).trim();
@@ -106,6 +109,12 @@ const BASE = 'https://www.soha-ai.com';
         await page.waitForTimeout(600);
         const box = await sheet.boundingBox();
         await page.screenshot({ path: job.file, type: 'jpeg', quality: 82, clip: box });
+        // job.top 이 있으면 같은 화면의 맨 위(질문·채널·분석일)도 따로 찍습니다. 본문으로 내려 찍은 장과 짝으로 씁니다.
+        if (job.top) {
+          await sheet.evaluate(node => { node.scrollTop = 0; });
+          await page.waitForTimeout(400);
+          await page.screenshot({ path: job.top, type: 'jpeg', quality: 82, clip: box });
+        }
         // 찍은 뒤에 출처 목록을 펼쳐 자사 도메인 주소가 실제로 있는지 확인합니다.
         const own = () => sheet.evaluate((node, domain) => [...node.querySelectorAll('a[href^="http"]')].map(a => a.href).find(href => {
           try { const host = new URL(href).hostname.replace(/^www\./, ''); return host === domain || host.endsWith('.' + domain); } catch (error) { return false; }
