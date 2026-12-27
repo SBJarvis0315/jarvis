@@ -6,6 +6,8 @@
     google  <고객사> <YYYY-MM> <원본.json>   Search Console·GA4 실측값을 표로 바꿔 소스 파일로 저장
     web     <고객사> <YYYY-MM> <증빙.json>   AI 서비스에서 직접 확인한 답변 캡처(최대 3장)를 소스 파일로 저장
     prose   <고객사> <YYYY-MM> <문안.json>   요약·계획 문안(AI 초안)을 소스 파일로 저장
+    brief-facts <고객사> <YYYY-MM>       성과·운영계획 양식: 답변 단위 사실표를 만들어 보여 줌(문안의 근거)
+    brief   <고객사> <YYYY-MM> <본문.json>   성과·운영계획 양식: 본문·목표 표를 소스 파일로 저장(이 소스가 있으면 그 양식으로 만듦)
     build   <고객사> <YYYY-MM>           소스 파일을 합쳐 작업 파일과 편집본 HTML 을 만듦
     check   <작업.json|편집본.html>       검사만 (PASS 0 / FAIL 1 / REVIEW 2)
     export  <작업.json|편집본.html> [폴더]  고객용 HTML 을 바로 저장
@@ -58,7 +60,10 @@ def main(argv: list[str] | None = None) -> int:
         if name == "notion":
             sub.add_argument("--form", choices=("auto", "setup", "regular"), default="auto",
                              help="양식. auto: 누적 발행 0건이면 콘텐츠 발행 전 양식 / setup·regular: 요청 메모로 정한 경우")
-    for name in ("soha", "google", "web", "prose"):
+    sub = commands.add_parser("brief-facts")
+    sub.add_argument("client")
+    sub.add_argument("period")
+    for name in ("soha", "google", "web", "prose", "brief"):
         sub = commands.add_parser(name)
         sub.add_argument("client")
         sub.add_argument("period")
@@ -259,8 +264,33 @@ def main(argv: list[str] | None = None) -> int:
                               "used": [[item["channel"], item["question"]] for item in evidence],
                               "warnings": source["warnings"]}, ensure_ascii=False, indent=1))
             return 2 if source["warnings"] else 0
-        if args.command in ("soha", "google", "web", "prose"):
+        if args.command == "brief-facts":
+            from . import brief_math
+
+            folder = workspace.folder(args.client, args.period)
+            work, _ = workspace.assemble(args.client, args.period)
+            days = (tables.parse("sohaSource", work["data"].get("sohaSource", "")) or [["", ""]])[0]
+            paths = [folder / "soha-csv" / f"{day}.csv" if day else None for day in days[:2]]
+            if not paths[1] or not paths[1].exists():
+                print("당월 기준 분석의 답변 내보내기(soha-csv/<분석일>.csv)가 없습니다. 먼저 soha 를 수집하세요.", file=sys.stderr)
+                return 1
+            excluded = (workspace.profile(args.client).get("mixups") or {}).get("excluded", [])
+            previous = brief_math.load(paths[0], excluded) if paths[0] and paths[0].exists() else None
+            overview = folder / "soha-overview.json"
+            found = brief_math.facts(previous, brief_math.load(paths[1], excluded), work["data"],
+                                     json.loads(overview.read_text(encoding="utf-8")) if overview.exists() else None)
+            text = brief_math.sheet(found, work["data"])
+            (folder / "brief-facts.txt").write_text(text, encoding="utf-8")
+            print(text)
+            if not previous:
+                print("전월 기준 분석의 내보내기가 없어 변화 항목은 비웠습니다.", file=sys.stderr)
+            return 0
+        if args.command in ("soha", "google", "web", "prose", "brief"):
             raw = json.loads(args.source.read_text(encoding="utf-8-sig"))
+            if args.command == "brief":
+                sheet = workspace.folder(args.client, args.period) / "brief-facts.txt"
+                if sheet.exists():
+                    raw["facts"] = sheet.read_text(encoding="utf-8")
             source = workspace.convert(args.command, raw, args.client, args.period, args.source.resolve().parent)
             path = workspace.save_source(args.client, args.period, args.command, source)
             print(json.dumps({"saved": str(path), "fields": sorted(source["data"]),

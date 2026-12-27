@@ -17,11 +17,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from . import googlemath, sohamath, tables
+from . import brief_math, googlemath, sohamath, tables
 
 ROOT = Path(__file__).resolve().parents[2]
 WORK = ROOT / "work"
-SOURCES = ("notion", "soha", "google", "web", "prose")
+SOURCES = ("notion", "soha", "google", "web", "prose", "brief")
 MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
 
 
@@ -123,6 +123,22 @@ def convert(kind: str, raw: dict[str, Any], client: str, period: str, base: Path
         # 담당자가 고친 문구라도 이번 요청이 고쳐 달라고 한 칸은 새 문안으로 바꿉니다.
         forced = [name for name in raw.get("force", []) if name in (*tables.PROSE_FIELDS, "plans", "setupWork")]
         return {"data": data, "assets": {}, "warnings": [], "force": forced}
+    elif kind == "brief":
+        # 성과·운영계획 양식의 본문과 목표 표. 이 소스가 있으면 그 양식으로 만듭니다.
+        body = tables.brief(json.dumps(raw))
+        body["summary"] = tables.percent_text(str(body["summary"]))
+        body["requests"] = tables.percent_text(str(body["requests"]))
+        body["sections"] = {key: [[tables.percent_text(title), tables.percent_text(text)] for title, text in items]
+                            for key, items in body["sections"].items()}
+        data["mode"] = tables.BRIEF
+        data["brief"] = json.dumps(body, ensure_ascii=False)
+        data["goals"] = tables.serialize(brief_math.goal_rows(raw.get("goals") or []))
+        if raw.get("facts"):
+            data["briefFacts"] = str(raw["facts"])
+        if any(row[4] for row in tables.parse("goals", data["goals"]) if len(row) > 4):
+            warnings.append("다음 달 목표는 실적을 바탕으로 한 제안값입니다. 고객사에 약속할 수치로 확정해 주세요.")
+        forced = [name for name in raw.get("force", []) if name in ("brief", "goals")]
+        return {"data": data, "assets": {}, "warnings": warnings, "force": forced}
     elif kind == "soha":
         domain = settings.get("domain") or raw.get("expected_domain") or ""
         if not domain:
@@ -190,6 +206,10 @@ def assemble(client: str, period: str) -> tuple[dict[str, Any], Path]:
     if not found:
         raise ValueError(f"{home} 에 수집한 소스가 없습니다.")
     setup = data.get("mode") == tables.SETUP
+    brief = data.get("mode") == tables.BRIEF
+    if not brief:
+        for name in ("brief", "goals", "briefFacts"):
+            data.pop(name, None)
     if setup:  # 작업 내역: 기본 카드 위에 문안 단계가 써 온 카드를 얹습니다.
         data["setupWork"] = json.dumps(tables.merge_setup(tables.setup_cards(data.get("setupWork", ""))), ensure_ascii=False)
     else:
@@ -201,13 +221,15 @@ def assemble(client: str, period: str) -> tuple[dict[str, Any], Path]:
         if name not in found and settings.get(name, "auto") != "none":
             warnings.append(f"{'Soha' if name == 'soha' else 'Google'}: 아직 수집하지 않았습니다.")
 
-    draft = {name: data.get(name, "") for name in (*tables.PROSE_FIELDS, "plans", *(["setupWork"] if setup else []))}
+    draft = {name: data.get(name, "") for name in (*tables.PROSE_FIELDS, "plans", *(["setupWork"] if setup else []),
+                                                   *(["brief", "goals"] if brief else []))}
     previous = home / "work.json"
     if previous.exists():  # 사람이 고친 문구는 다시 합쳐도 남깁니다.
         old = json.loads(previous.read_text(encoding="utf-8"))
         for name in draft:
             before, original = old.get("data", {}).get(name, ""), old.get("draft", {}).get(name, "")
-            if before != original and name not in forced:
+            changed = tables.brief(before) != tables.brief(original) if name == "brief" else before != original
+            if changed and name not in forced:
                 data[name] = before
         for name in ("remarks", "hiddenBoxes"):  # 특이사항과 뺀 칸은 사람만 정합니다. 다시 생성해도 그대로 둡니다.
             if old.get("data", {}).get(name):

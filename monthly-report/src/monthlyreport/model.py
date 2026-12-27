@@ -65,12 +65,13 @@ def build(data: dict[str, str]) -> dict[str, Any]:
     rows = {field: tables.parse(field, data.get(field, "")) for field in tables.COLUMNS}
 
     setup = data.get("mode") == tables.SETUP
-    summary = [
+    brief = data.get("mode") == tables.BRIEF
+    summary = [] if brief else [
         [title, data.get(field, "").strip(), field]
         for title, field in zip(SETUP_TITLES if setup else TITLES, tables.PROSE_FIELDS, strict=True)
         if data.get(field, "").strip()
     ]
-    plans = [
+    plans = [] if brief else [
         [[*row, "", "", ""][i] for i in range(3)]
         for row in rows["plans"] if any(cell for cell in row)
     ]
@@ -140,6 +141,8 @@ def build(data: dict[str, str]) -> dict[str, Any]:
             "planning": [[*row, "", "", ""][:4] for row in rows["planning"]],
             "cited": [row[0] for row in rows["prompts"] if row[3] == "1"],
         } if setup else None,
+        # 성과·운영계획 양식일 때만: 요약, 본문 네 장, 목표 표, 요청사항
+        "brief": _brief(data, month) if brief else None,
     }
 
     published: dict[str, list[list[Any]]] = {"long": [], "short": [], "naver": []}
@@ -150,6 +153,17 @@ def build(data: dict[str, str]) -> dict[str, Any]:
     return {
         "report": report, "publishedPosts": published, "upcomingPosts": upcoming(rows["upcoming"], rows["upcomingPlan"]),
         "outputTitle": tables.output_name(data["client"], data["period"]),
+    }
+
+
+def _brief(data: dict[str, str], month: int) -> dict[str, Any]:
+    body = tables.brief(data.get("brief", ""))
+    following = 1 if month == 12 else month + 1
+    return {
+        "summary": body["summary"],
+        "sections": [[key, title.format(next=following), body["sections"][key]] for key, title in tables.BRIEF_SECTIONS],
+        "requests": body["requests"],
+        "goals": [[*row, "", "", "", "", ""][:5] for row in tables.parse("goals", data.get("goals", ""))],
     }
 
 

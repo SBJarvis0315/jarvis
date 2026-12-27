@@ -279,7 +279,7 @@ if (!report.aiMetrics.length && !report.newQuestions.length && !report.sohaEvide
 }
 if (!report.summary.length) { $('readout').remove(); document.querySelector('nav a[href="#top"]')?.remove(); }
 if (!contentGroups.some(([, key]) => publishedPosts[key]?.length)) $('published').remove();
-if (!planItems.length && !upcomingPosts.length) { $('plan').remove(); document.querySelector('nav a[href="#plan"]')?.remove(); }
+if (!planItems.length && !upcomingPosts.length && !report.brief) { $('plan').remove(); document.querySelector('nav a[href="#plan"]')?.remove(); }
 
 // ── 콘텐츠 발행 전(세팅 월) 양식: 작업 내역 · 기획/제작 현황 · 출발선 수치 ──
 const setup = report.setup;
@@ -326,6 +326,58 @@ else {
   if ($('plan') && !planItems.length && !report.remarks && !report.editing) drop('plan');
 }
 
+// ── 성과·운영계획 양식: 요약 → 성과 → 미진한 점 → 작업 → 다음 달 방향 → 목표 → 요청사항. 지표와 목록은 참고자료로 내려갑니다.
+const brief = report.brief;
+if (!brief) document.querySelectorAll('[data-brief]').forEach(node => node.remove());
+else {
+  // 본문 글: 빈 줄이나 줄바꿈으로 문단을 나누고, ‘- ’로 시작하는 줄은 목록으로 묶습니다. 초안에서는 적은 그대로 보여 주고 고칩니다.
+  const text = (value, key) => {
+    if (report.editing) return `<div class="brief-text" data-prose="${key}">${escape(value)}</div>`;
+    const blocks = [];
+    for (const line of String(value).split(/\n+/).map(item => item.trim()).filter(Boolean)) {
+      const bullet = /^[-•·]\s+(.*)$/.exec(line);
+      if (bullet && blocks.at(-1)?.list) blocks.at(-1).list.push(bullet[1]);
+      else blocks.push(bullet ? { list: [bullet[1]] } : { line });
+    }
+    return `<div class="brief-text">${blocks.map(block => block.list
+      ? `<ul>${block.list.map(item => `<li>${escape(item)}</li>`).join('')}</ul>` : `<p>${escape(block.line)}</p>`).join('')}</div>`;
+  };
+  const EYEBROW = { results: 'RESULTS', gaps: 'REVIEW', work: 'WORK', next: 'NEXT MONTH' };
+  const sections = brief.sections.map(([key, title, items], order) => {
+    // 초안에서는 장마다 빈 항목 하나를 더 보여 주어 바로 덧붙일 수 있게 합니다.
+    const shown = items.map((item, i) => [item, i]).concat(report.editing ? [[['', ''], items.length]] : []);
+    if (!shown.length) return '';
+    return `<section id="b-${key}"><div class="section-head"><div><div class="eyebrow">${EYEBROW[key] ?? ''}</div><h2>${order + 1}. ${escape(title)}</h2></div></div>
+      <div class="brief-list">${shown.map(([[head, body], i]) => `<article class="brief-item">${report.editing
+        ? `<h3 data-prose="bf-${key}-${i}-t">${escape(head)}</h3>` : `<h3>${escape(head)}</h3>`}${text(body, `bf-${key}-${i}-b`)}</article>`).join('')}</div></section>`;
+  });
+  const goals = brief.goals.map((row, i) => [row, i]).concat(report.editing ? [[['', '', '', '', ''], brief.goals.length]] : []);
+  // 지난달에 세운 목표가 없는 첫 달에는 목표·결과 열을 빼고 실적과 다음 달 목표만 보여 줍니다.
+  const checked = report.editing || brief.goals.some(row => row[1] || row[3]);
+  const columns = [[0, '지표'], ...(checked ? [[1, `${report.month}월 목표`]] : []), [2, `${report.month}월 실적`], ...(checked ? [[3, '결과']] : []), [4, `${report.nextMonth}월 목표`]];
+  const state = value => /미달/.test(value) ? 'missed' : /달성/.test(value) ? 'met' : '';
+  const cell = (value, i, column) => {
+    const inner = report.editing ? `<span data-prose="goal-${i}-${column}">${escape(value)}</span>`
+      : column === 3 && value ? `<span class="goal-state ${state(value)}">${escape(value)}</span>` : escape(value);
+    return column === 0 ? `<th scope="row">${inner}</th>` : `<td data-label="${escape(columns.find(([key]) => key === column)[1])}">${inner}</td>`;
+  };
+  const number = brief.sections.length + 1;
+  const goalSection = goals.length ? `<section id="b-goals"><div class="section-head"><div><div class="eyebrow">TARGETS</div><h2>${number}. ${report.nextMonth}월 목표</h2></div></div>
+    <article class="panel"><div class="table-wrap"><table class="goal-table"><thead><tr>${columns.map(([, label]) => `<th scope="col">${escape(label)}</th>`).join('')}</tr></thead>
+    <tbody>${goals.map(([row, i]) => `<tr>${columns.map(([column]) => cell(row[column] ?? '', i, column)).join('')}</tr>`).join('')}</tbody></table></div></article></section>` : '';
+  const requestSection = brief.requests || report.editing ? `<section id="b-requests"><div class="section-head"><div><div class="eyebrow">REQUESTS</div><h2>${number + 1}. 확인·요청사항</h2></div></div>
+    <article class="panel">${text(brief.requests, 'bf-requests')}</article></section>` : '';
+  render('brief', `${brief.summary || report.editing ? `<section class="panel brief-summary" id="b-summary"><h2>요약</h2>${text(brief.summary, 'bf-summary')}</section>` : ''}
+    ${sections.join('')}${goalSection}${requestSection}`);
+  $('brief').hidden = false;
+  // 특이사항은 ‘주요 작업’ 장 끝에, 발행 예정 글은 ‘운영 방향’ 장 끝에 붙입니다.
+  const remarksPanel = $('remarks-panel'), upcomingPanel = document.querySelector('.upcoming-panel');
+  if (remarksPanel && $('b-work')) { remarksPanel.classList.add('brief-extra'); $('b-work').append(remarksPanel); }
+  if (upcomingPanel && $('b-next') && upcomingShown.length && !gone('upcoming')) { upcomingPanel.classList.add('brief-extra'); $('b-next').append(upcomingPanel); }
+  $('plan')?.remove();
+  $('readout')?.remove();
+}
+
 // ── 뺀 칸 마무리: 자료와 상관없는 칸을 지우고, 칸이 하나도 남지 않은 영역은 제목·목차까지 뺍니다.
 for (const [key, node] of [['definitions', document.querySelector('.metric-guide')], ['published', $('published')],
   ['upcoming', document.querySelector('.upcoming-panel')], ['notice', document.querySelector('.notice')]]) {
@@ -335,6 +387,23 @@ for (const section of document.querySelectorAll('main > section[id]')) {
   if ([...section.querySelectorAll('.panel, .card, article')].some(node => !node.closest('[hidden]'))) continue;
   document.querySelector(`nav a[href="#${section.id}"]`)?.remove();
   section.remove();
+}
+// 성과·운영계획 양식의 마무리: 남은 지표 영역을 참고자료로 내리고 목차를 새로 씁니다.
+if (brief) {
+  // 지표·캡처·검색·발행 목록은 참고자료로 접어 둡니다. 초안과 인쇄에서는 펼칩니다.
+  const kept = ['ai', 'traffic', 'published'].map($).filter(Boolean);
+  if (kept.length) {
+    const appendix = document.createElement('details');
+    appendix.id = 'appendix';
+    appendix.open = Boolean(report.editing);
+    appendix.innerHTML = '<summary>참고자료 <small>세부 지표, AI 답변 캡처, 검색 성과, 발행 콘텐츠 목록</small></summary><div></div>';
+    $('brief').after(appendix);
+    appendix.lastElementChild.append(...kept);
+    addEventListener('beforeprint', () => { appendix.open = true; });
+  }
+  const links = [['top', '요약'], ['b-results', '성과'], ['b-gaps', '보완점'], ['b-work', '주요 작업'], ['b-next', `${report.nextMonth}월 방향`], ['b-goals', `${report.nextMonth}월 목표`], ['appendix', '참고자료']];
+  document.querySelector('header nav').innerHTML = links.filter(([id]) => id === 'top' || $(id)).map(([id, label]) => `<a href="#${id}">${escape(label)}</a>`).join('');
+  document.querySelector('header nav').addEventListener('click', event => { if (event.target.getAttribute?.('href') === '#appendix') $('appendix').open = true; });
 }
 // 초안에서만: 칸마다 × 단추를 답니다. 누르면 그 칸이 고객용에서 빠집니다(왼쪽 ‘뺀 칸’에서 되살립니다).
 if (report.editing) {

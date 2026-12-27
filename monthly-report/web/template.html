@@ -115,6 +115,20 @@ details{margin-top:14px;padding:13px 19px}summary{cursor:pointer;font-weight:750
 #baseline-note{margin:0 0 14px}.setup-metrics{grid-template-columns:repeat(auto-fit,minmax(190px,1fr));grid-template-rows:auto}.setup-metrics .coverage-card{grid-row:auto}
 .cited{margin-top:14px}.cited h3 .tag{margin-left:6px;vertical-align:middle}.cited ul{margin:8px 0 0;padding-left:20px}.cited li{padding:2px 0}
 @media print{.work,.notice{break-inside:avoid}.state{print-color-adjust:exact}}
+
+/* 성과·운영계획 양식: 글이 본문이고 지표·목록은 참고자료로 뒤에 붙습니다 */
+.brief-summary{margin-top:16px;padding:26px 30px}.brief-summary h2{margin:0 0 10px;font-size:14px;font-weight:850;letter-spacing:.08em;color:var(--teal)}
+.brief-text{word-break:keep-all}.brief-text p{margin:0 0 10px}.brief-text p:last-child,.brief-text ul:last-child{margin-bottom:0}.brief-text ul{margin:2px 0 10px;padding-left:20px}.brief-text li{padding:2px 0;word-break:keep-all}
+.brief-summary .brief-text p{font-size:17px;line-height:1.7}.brief-summary .brief-text p:first-child{font-size:20px;font-weight:750;letter-spacing:-.03em;line-height:1.55}
+.brief-list{background:#fff;border:1px solid var(--line);border-radius:15px;padding:2px 28px}
+.brief-item{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,8fr);gap:8px 36px;padding:22px 0;border-top:1px solid var(--line)}.brief-item:first-child{border-top:0}
+.brief-item h3{margin:0;font-size:19px;line-height:1.45;letter-spacing:-.035em;word-break:keep-all}.brief-item .brief-text{font-size:16px;color:#33353b}
+.brief-extra{margin-top:14px}.goal-table td,.goal-table th{white-space:normal!important;text-align:left!important;vertical-align:top}.goal-table td:last-child{font-weight:750}.goal-table th[scope=row]{font-weight:650;color:var(--ink)}
+@media(max-width:620px){.goal-table thead{display:none}.goal-table,.goal-table tbody,.goal-table tr,.goal-table th,.goal-table td{display:block;width:auto}.goal-table tr{padding:14px 0;border-bottom:1px solid var(--line)}.goal-table tr:last-child{border-bottom:0}.goal-table th[scope=row]{padding:0 0 8px;border:0;font-size:15px}.goal-table td{display:grid;grid-template-columns:5.5em 1fr;gap:10px;padding:3px 0;border:0}.goal-table td::before{content:attr(data-label);color:var(--muted);font-weight:500}.goal-table td:empty{display:none}.goal-table td .goal-state{justify-self:start}}
+.goal-state{display:inline-block;border-radius:6px;padding:1px 8px;font-size:13px;font-weight:750;background:#f0f0f1;color:var(--muted);white-space:nowrap}.goal-state.met{background:#eef2f7;color:#365c8b}.goal-state.missed{background:#f7eeee;color:var(--warn)}
+#appendix{margin-top:48px;padding:0;background:none;border:0}#appendix>summary{background:#fff;border:1px solid var(--line);border-radius:15px;padding:16px 22px;font-size:17px}#appendix>summary small{display:block;font-weight:400;color:var(--muted);font-size:14px;margin-top:2px}#appendix>div{padding-top:0}#appendix .section-head{margin-top:30px}
+@media(max-width:850px){.brief-item{grid-template-columns:1fr;gap:6px}.brief-list{padding:2px 18px}.brief-summary{padding:20px}}
+@media print{.brief-item{break-inside:avoid}.goal-state{print-color-adjust:exact}#appendix>summary{display:none}}
 </style><!-- REPORT_SCRIPT -->
 </head>
 <body>
@@ -127,6 +141,7 @@ details{margin-top:14px;padding:13px 19px}summary{cursor:pointer;font-weight:750
 <p>본 리포트는 콘텐츠 발행 환경을 구축하는 세팅 월의 <b>작업 내역 보고서</b>입니다. ‘아직 콘텐츠는 발행되지 않았으나, 발행을 위해 어떤 기반을 마련했는가’를 중심으로 정리했습니다.</p>
 <p class="sub">AEO/GEO는 ‘콘텐츠를 발행할 환경’을 구축하는 일 자체가 큰 과업입니다. 발행 채널, 도메인 구조, 테크니컬 SEO/GEO 세팅, 개발 협조 등 선행 작업이 필요합니다. 키워드 성과·점유율 추이 등 정규 성과 리포트는 콘텐츠가 실제 발행되는 달부터 제공됩니다.</p></section>
 <section class="readout" id="readout" aria-label="이번 달 요약"></section>
+<div id="brief" data-brief hidden></div>
 <section id="work" data-setup hidden><div class="section-head"><div><div class="eyebrow">SETUP</div><h2>이번 달 작업 내역</h2></div></div><div class="work-list" id="work-list"></div></section>
 <section id="contents" data-setup hidden><div class="section-head"><div><div class="eyebrow">CONTENT</div><h2>콘텐츠 기획·제작 현황</h2></div><p id="planning-count"></p></div><article class="panel" id="planning"></article></section>
 <section id="ai">
