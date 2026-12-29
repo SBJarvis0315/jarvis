@@ -178,9 +178,13 @@ def main(argv: list[str] | None = None) -> int:
 
             tables.split_period(args.period)
             source = notion_source.collect(notion_source.client(), args.client, args.period, args.form)
+            if workspace.profile(source["client"]).get("roadmap") is False and source["data"].get("upcomingPlan"):
+                # 월별 로드맵을 두지 않는 고객사: 발행 예정 안내에 ‘로드맵’을 쓰지 않습니다.
+                source["data"]["upcomingPlan"] = source["data"]["upcomingPlan"].replace(tables.UNPLANNED_NOTE, tables.NO_ROADMAP_NOTE)
             path = workspace.save_source(source["client"], args.period, "notion", source)
             setup = source["data"].get("mode") == tables.SETUP
-            print(json.dumps({"saved": str(path), "form": "콘텐츠 발행 전" if setup else "정규",
+            brief = not setup and workspace.brief_settings(source["client"], args.period) is not None
+            print(json.dumps({"saved": str(path), "form": "콘텐츠 발행 전" if setup else "성과·운영계획" if brief else "정규",
                               "published": source["counts"]["published"],
                               "published_ever": source["counts"]["published_ever"],
                               "upcoming": source["counts"]["upcoming"], "captures": len(source["assets"]),
@@ -196,8 +200,10 @@ def main(argv: list[str] | None = None) -> int:
                 folder = workspace.folder(args.client, args.period)
                 days = [tables.parse_day(text, args.period) if text else None for text in (args.current, args.previous)]
                 signals = workspace.profile(args.client).get("mixups")  # 혼입 확인이 필요한 고객사만
+                brief = workspace.brief_settings(args.client, args.period) is not None
+                # 성과·운영계획 양식은 사실표를 만들려고 전월·당월 답변 내보내기를 모두 받습니다.
                 raw = soha_source.fetch(args.client, args.period, domain, folder, *days, signals=signals,
-                                        answers=bool(workspace.profile(args.client).get("answer_file")))
+                                        answers=brief or bool(workspace.profile(args.client).get("answer_file")), both=brief)
             except (soha_source.SohaAccessError, notion_source_error()) as exc:
                 # 읽지 못한 이유를 소스로 남겨 편집본의 '확인이 필요한 항목'에 나오게 합니다.
                 path = workspace.save_source(args.client, args.period, "soha", {"warnings": [f"Soha: {exc}"]})
@@ -280,9 +286,22 @@ def main(argv: list[str] | None = None) -> int:
             overview = folder / "soha-overview.json"
             found = brief_math.facts(previous, brief_math.load(paths[1], excluded), work["data"],
                                      json.loads(overview.read_text(encoding="utf-8")) if overview.exists() else None)
-            text = brief_math.sheet(found, work["data"])
+            preset = workspace.brief_settings(args.client, args.period) or {}
+            targets, source = [], ""
+            try:  # 지난달 리포트(요청 표의 최종본·초안)에 적힌 ‘다음 달 목표’가 이번 달 목표입니다.
+                from . import notion_source, requests_queue
+
+                targets = requests_queue.last_targets(notion_source.client(), work["data"]["client"], args.period)
+                source = "지난달 리포트"
+            except Exception as exc:  # 표를 읽지 못해도 사실표는 만듭니다.
+                print(f"지난달 리포트의 목표를 읽지 못했습니다: {exc}", file=sys.stderr)
+            if not targets:
+                targets, source = (preset.get("targets") or {}).get(args.period) or [], "설정에 적어 둔 값"
+            text = brief_math.sheet(found, work["data"], targets, (preset.get("facts") or {}).get(args.period))
             (folder / "brief-facts.txt").write_text(text, encoding="utf-8")
             print(text)
+            print(f"이번 달 목표: {source} {len(targets)}개" if targets else
+                  "이번 달 목표를 찾지 못했습니다. 목표 표의 ‘이번 달 목표’ 칸은 비우고, 기획 매니저가 확인하도록 남깁니다.", file=sys.stderr)
             if not previous:
                 print("전월 기준 분석의 내보내기가 없어 변화 항목은 비웠습니다.", file=sys.stderr)
             return 0

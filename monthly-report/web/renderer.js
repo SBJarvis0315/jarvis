@@ -17,6 +17,9 @@ const rankChange = (previous, current) => {
 };
 const table = (headers, rows) => `<div class="table-wrap"><table><thead><tr>${headers.map(item => `<th scope="col">${escape(item)}</th>`).join('')}</tr></thead><tbody>${rows.map(row => `<tr><th scope="row">${escape(row[0])}</th>${row.slice(1).map(value => `<td>${escape(value)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
 const terms = report.terms;
+// 성과·운영계획 양식은 고객사가 써 온 지표 이름으로 보여 줍니다(자료의 이름은 그대로 두어 수치 고치기·칸 빼기가 어긋나지 않습니다).
+const shownLabel = title => { const [head, ...rest] = String(title).split(' · '); return [(report.brief?.labels ?? {})[head] ?? head, ...rest].join(' · '); };
+const dayText = iso => { const found = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso ?? ''); return found ? `${Number(found[2])}월 ${Number(found[3])}일` : ''; };
 // 편집본에서만 수치를 본문에서 바로 고칠 수 있게 표시합니다. 고객용 HTML 에는 아무 흔적도 남지 않습니다.
 const num = (field, label, column, raw, shown) => !report.editing ? escape(shown)
   : `<span data-num data-field="${escape(field)}" data-label="${escape(label)}" data-column="${column}" data-raw="${escape(raw ?? '')}" data-shown="${escape(shown)}">${escape(shown)}</span>`;
@@ -60,7 +63,7 @@ render('metrics', report.aiMetrics.map(([title, previous, current, caption, type
   const change = previous == null ? (report.setup ? '발행 전 기준' : '전월 비교 자료 없음') : isRank ? rankChange(previous, current) : percentageChange(previous, current);
   const arrow = trend === 'steady' ? '' : `<span class="trend-arrow ${trend}" aria-hidden="true"></span><span class="visually-hidden">${trend === 'up' ? '상승' : '하락'}</span>`;
   if (type === 'coverage') {
-    return `<article class="card coverage-card"><h3>${escape(title)}</h3>
+    return `<article class="card coverage-card" data-metric="${escape(title)}"><h3>${escape(shownLabel(title))}</h3>
       <div class="coverage-chart" style="--coverage:${current}%">
         <div class="coverage-ring" aria-hidden="true"></div><strong>${value}</strong>
       </div>
@@ -68,7 +71,7 @@ render('metrics', report.aiMetrics.map(([title, previous, current, caption, type
       <div class="coverage-comparison">${report.setup && previous == null && !report.editing ? '' : `<small>전월 ${before}</small>`}<div class="delta ${trend}">${change}${arrow}</div></div>
     </article>`;
   }
-  return `<article class="card"><h3>${escape(title)}</h3><strong>${value}</strong><div class="delta ${trend}">${change}${arrow}</div>${editingBefore}${notes}</article>`;
+  return `<article class="card" data-metric="${escape(title)}"><h3>${escape(shownLabel(title))}</h3><strong>${value}</strong><div class="delta ${trend}">${change}${arrow}</div>${editingBefore}${notes}</article>`;
 }).join(''));
 { // 지표 카드가 네 장을 넘으면(그룹별 지표) 커버리지 카드를 그만큼 길게 잡아 빈칸 없이 채웁니다.
   const coverageCard = document.querySelector('#metrics .coverage-card');
@@ -135,7 +138,7 @@ const competitorCharts = competitorGroups.length
   ? `<div class="competitor-groups">${competitorGroups.map(([name, rows]) => `<section><h4>${escape(name)} <small>${rows.length}곳</small></h4><div class="chart-visible">${competitorBars(rows)}</div></section>`).join('')}</div>`
   : `<div class="chart-visible">${competitorBars(report.competitors)}</div>`;
 render('competitors', `<h3>${escape(terms.competitorsTitle)}</h3>${competitorGroups.length && report.competitorNote ? `<p class="note">${escape(report.competitorNote)}</p>` : ''}<div class="legend">${$('legend').innerHTML}</div>${competitorCharts}`);
-render('definitions', `<dl>${terms.definitions.filter(([name]) => report.aiMetrics.some(([title]) => title === name || title.startsWith(name + ' · '))).map(([name, text]) => `<dt>${escape(name)}</dt><dd>${escape(text)}</dd>`).join('')}</dl>`);
+render('definitions', `<dl>${terms.definitions.filter(([name]) => name === 'GEO 출처 순위' || report.aiMetrics.some(([title]) => title === name || title.startsWith(name + ' · '))).map(([name, text]) => `<dt>${escape(shownLabel(name))}</dt><dd>${escape(text)}</dd>`).join('')}</dl>`);
 put('comparison-note', terms.comparisonNote);
 // ── 질문 유형을 따로 정한 고객사: 유형 × AI별 인용률과 언급률
 if ((report.typeRates ?? []).length) {
@@ -153,8 +156,16 @@ const webEvidence = (report.webEvidence ?? []).filter(item =>
   item.image && item.question && item.platform && item.observedOn && (item.mentioned || item.citedUrl)
 );
 const webSlides = webEvidence;
-const sohaNote = '더 많은 답변은 <a href="https://www.soha-ai.com/login" target="_blank" rel="noopener noreferrer">Soha AI</a>에서 확인할 수 있습니다.';
-const webNote = 'AI 서비스에서 직접 확인한 답변 중 일부를 캡처했습니다.';
+// 성과·운영계획 양식은 언제 측정·확인한 화면인지를 적습니다(Soha AI 접속 안내는 넣지 않습니다).
+const measuredOn = dayText(report.brief?.measured?.[1]);
+const sohaShown = (report.sohaEvidence ?? []).slice(0, 3);
+const webDays = [...new Set(webSlides.map(item => dayText(item.observedOn)).filter(Boolean))];
+const sohaNote = report.brief && measuredOn
+  ? `${measuredOn} 측정에서 ${escape(terms.name)}${sohaShown.every(item => item.mentioned && item.citedUrl) ? '과 홈페이지가 함께 나온' : '이 언급되거나 홈페이지가 인용된'} 사례입니다.`
+  : '더 많은 답변은 <a href="https://www.soha-ai.com/login" target="_blank" rel="noopener noreferrer">Soha AI</a>에서 확인할 수 있습니다.';
+const webNote = report.brief && webDays.length
+  ? `${webDays.join(', ')}에 별도로 확인한 사례입니다.${measuredOn ? ` ${measuredOn} 성과 집계에는 포함하지 않았습니다.` : ''}`
+  : 'AI 서비스에서 직접 확인한 답변 중 일부를 캡처했습니다.';
 const galleries = [
   ['Soha AI 노출 사례', sohaNote, report.sohaEvidence ?? [], 3, 'soha-evidence'],
   ['AI 웹 답변', webNote, webSlides, 10, 'web-evidence'],
@@ -340,21 +351,21 @@ else {
 }
 
 // ── 성과·운영계획 양식: 요약 → 성과 → 미진한 점 → 작업 → 다음 달 방향 → 목표 → 요청사항. 지표와 목록은 참고자료로 내려갑니다.
+// 본문 글: 빈 줄이나 줄바꿈으로 문단을 나누고, ‘- ’로 시작하는 줄은 목록으로 묶습니다. 초안에서는 적은 그대로 보여 주고 고칩니다.
+const text = (value, key) => {
+  if (report.editing) return `<div class="brief-text" data-prose="${key}">${escape(value)}</div>`;
+  const blocks = [];
+  for (const line of String(value).split(/\n+/).map(item => item.trim()).filter(Boolean)) {
+    const bullet = /^[-•·]\s+(.*)$/.exec(line);
+    if (bullet && blocks.at(-1)?.list) blocks.at(-1).list.push(bullet[1]);
+    else blocks.push(bullet ? { list: [bullet[1]] } : { line });
+  }
+  return `<div class="brief-text">${blocks.map(block => block.list
+    ? `<ul>${block.list.map(item => `<li>${escape(item)}</li>`).join('')}</ul>` : `<p${/^확인할 지표\s*:/.test(block.line) ? ' class="measure"' : ''}>${escape(block.line)}</p>`).join('')}</div>`;
+};
 const brief = report.brief;
 if (!brief) document.querySelectorAll('[data-brief]').forEach(node => node.remove());
 else {
-  // 본문 글: 빈 줄이나 줄바꿈으로 문단을 나누고, ‘- ’로 시작하는 줄은 목록으로 묶습니다. 초안에서는 적은 그대로 보여 주고 고칩니다.
-  const text = (value, key) => {
-    if (report.editing) return `<div class="brief-text" data-prose="${key}">${escape(value)}</div>`;
-    const blocks = [];
-    for (const line of String(value).split(/\n+/).map(item => item.trim()).filter(Boolean)) {
-      const bullet = /^[-•·]\s+(.*)$/.exec(line);
-      if (bullet && blocks.at(-1)?.list) blocks.at(-1).list.push(bullet[1]);
-      else blocks.push(bullet ? { list: [bullet[1]] } : { line });
-    }
-    return `<div class="brief-text">${blocks.map(block => block.list
-      ? `<ul>${block.list.map(item => `<li>${escape(item)}</li>`).join('')}</ul>` : `<p>${escape(block.line)}</p>`).join('')}</div>`;
-  };
   const EYEBROW = { results: 'RESULTS', gaps: 'REVIEW', work: 'WORK', next: 'NEXT MONTH' };
   const sections = brief.sections.map(([key, title, items], order) => {
     // 초안에서는 장마다 빈 항목 하나를 더 보여 주어 바로 덧붙일 수 있게 합니다.
@@ -368,18 +379,31 @@ else {
   // 지난달에 세운 목표가 없는 첫 달에는 목표·결과 열을 빼고 실적과 다음 달 목표만 보여 줍니다.
   const checked = report.editing || brief.goals.some(row => row[1] || row[3]);
   const columns = [[0, '지표'], ...(checked ? [[1, `${report.month}월 목표`]] : []), [2, `${report.month}월 실적`], ...(checked ? [[3, '결과']] : []), [4, `${report.nextMonth}월 목표`]];
-  const state = value => /미달/.test(value) ? 'missed' : /달성/.test(value) ? 'met' : '';
+  const state = value => /미달/.test(value) ? 'missed' : /달성/.test(value) ? 'met' : /근접/.test(value) ? 'near' : /신규/.test(value) ? 'new' : '';
+  // 표 아래 각주: ‘근접’의 기준과 모자란 폭, ‘신규’의 뜻. 표에 그 말이 있을 때만 붙습니다.
+  const firstNumber = value => { const found = /\d[\d,]*(?:\.\d+)?/.exec(value ?? ''); return found ? Number(found[0].replace(/,/g, '')) : null; };
+  const nearRows = brief.goals.filter(row => /근접/.test(row[3] ?? '') && /%/.test(row[1] ?? '') && firstNumber(row[1]) != null && firstNumber(row[2]) != null);
+  const footnote = [
+    brief.goals.some(row => /근접/.test(row[3] ?? '')) ? '‘근접’은 비율 목표의 95% 이상 100% 미만입니다.' : '',
+    nearRows.length ? `이번 달 목표 대비 ${nearRows.map(row => `${shownLabel(row[0])}은 ${(firstNumber(row[1]) - firstNumber(row[2])).toFixed(1)}%p`).join(', ')} 부족했습니다.` : '',
+    brief.goals.some(row => /근접/.test(row[3] ?? '')) ? '순위와 격차에는 ‘근접’을 쓰지 않습니다.' : '',
+    brief.goals.some(row => /신규/.test(row[3] ?? '')) ? `‘신규’는 ${report.nextMonth}월부터 목표를 세운 항목입니다.` : '',
+  ].filter(Boolean).join(' ');
   const cell = (value, i, column) => {
     const inner = report.editing ? `<span data-prose="goal-${i}-${column}">${escape(value)}</span>`
       : column === 3 && value ? `<span class="goal-state ${state(value)}">${escape(value)}</span>` : escape(value);
     return column === 0 ? `<th scope="row">${inner}</th>` : `<td data-label="${escape(columns.find(([key]) => key === column)[1])}">${inner}</td>`;
   };
   const number = brief.sections.length + 1;
-  const goalSection = goals.length ? `<section id="b-goals"><div class="section-head"><div><div class="eyebrow">TARGETS</div><h2>${number}. ${report.nextMonth}월 목표</h2></div></div>
-    <article class="panel"><div class="table-wrap"><table class="goal-table"><thead><tr>${columns.map(([, label]) => `<th scope="col">${escape(label)}</th>`).join('')}</tr></thead>
-    <tbody>${goals.map(([row, i]) => `<tr>${columns.map(([column]) => cell(row[column] ?? '', i, column)).join('')}</tr>`).join('')}</tbody></table></div></article></section>` : '';
+  const goalTitle = checked && brief.goals.some(row => row[1] || row[3]) ? `${report.month}월 목표 점검과 ${report.nextMonth}월 목표` : `${report.nextMonth}월 목표`;
+  const basis = report.editing ? `<p class="basis" data-prose="bf-goalsNote">${escape(brief.goalsNote ?? '')}</p>` : brief.goalsNote ? `<p class="basis">${escape(brief.goalsNote)}</p>` : '';
+  const goalSection = goals.length ? `<section id="b-goals"><div class="section-head"><div><div class="eyebrow">TARGETS</div><h2>${number}. ${goalTitle}</h2></div></div>
+    <article class="panel">${basis}<div class="table-wrap"><table class="goal-table"><thead><tr>${columns.map(([, label]) => `<th scope="col">${escape(label)}</th>`).join('')}</tr></thead>
+    <tbody>${goals.map(([row, i]) => `<tr>${columns.map(([column]) => cell(row[column] ?? '', i, column)).join('')}</tr>`).join('')}</tbody></table></div>${footnote ? `<p class="note goalnote">${escape(footnote)}</p>` : ''}</article></section>` : '';
   const requestSection = brief.requests || report.editing ? `<section id="b-requests"><div class="section-head"><div><div class="eyebrow">REQUESTS</div><h2>${number + 1}. 확인·요청사항</h2></div></div>
     <article class="panel">${text(brief.requests, 'bf-requests')}</article></section>` : '';
+  document.documentElement.classList.add('is-brief');
+  document.head.append(Object.assign(document.createElement('style'), { textContent: '@page{size:A4 portrait;margin:12mm 11mm}' }));
   render('brief', `${brief.summary || report.editing ? `<section class="panel brief-summary" id="b-summary"><h2>요약</h2>${text(brief.summary, 'bf-summary')}</section>` : ''}
     ${sections.join('')}${goalSection}${requestSection}`);
   $('brief').hidden = false;
@@ -413,6 +437,48 @@ if (brief) {
     $('brief').after(appendix);
     appendix.lastElementChild.append(...kept);
     addEventListener('beforeprint', () => { appendix.open = true; });
+    // 보충 자료: 본문의 근거가 되는 긴 목록을 접어 둡니다. 새로 노출된 질문 아래에 붙습니다.
+    const notes = (brief.notes ?? []).map((item, i) => [item, i]).concat(report.editing ? [[['', ''], (brief.notes ?? []).length]] : []);
+    const noteHtml = notes.map(([[head, body], i]) => report.editing
+      ? `<article class="panel supp missing"><h3 data-prose="bf-notes-${i}-t">${escape(head)}</h3>${text(body, `bf-notes-${i}-b`)}</article>`
+      : `<details class="panel supp missing"><summary>${escape(head)}</summary>${text(body, '')}</details>`).join('');
+    if (noteHtml && $('new-questions')) $('new-questions').insertAdjacentHTML('afterend', noteHtml);
+    // 병원별 비교표: 언급 답변, 언급률, 홈페이지 인용 답변, 언급 채널 수
+    const brands = brief.brands;
+    const panel = document.querySelector('.competitor-panel');
+    if (brands?.rows.length && panel && !panel.hidden && !gone('brand-table')) {
+      const [before, after] = (brief.measured ?? []).map(dayText);
+      const move = (old, now, unit = '') => now === '' ? '—' : old === '' ? `${now}${unit}` : `${old} → ${now}${unit}`;
+      const rows = brands.rows.map(([name, kind, said0, said, rate, cited0, cited, channels]) =>
+        [name, kind, move(said0, said), rate === '' ? '—' : Number(rate).toFixed(1) + '%', move(cited0, cited), channels === '' ? '—' : channels + '개']);
+      const many = terms.name === '병원명' ? '병원' : '브랜드';
+      panel.insertAdjacentHTML('afterend', `<article id="brand-table" class="panel supp"><h3>${escape(brands.title)}</h3>
+        <p class="note">${before && after ? `${before} → ${after} 측정. ` : ''}${escape(terms.name)} 언급과 홈페이지 인용은 해당하는 답변 수(건)입니다.${after ? ` 언급률과 언급 채널 수는 ${after} 기준입니다.` : ''}</p>
+        ${table([many, '구분', '언급 응답', '언급률', '홈페이지 인용 응답', '언급 채널'], rows)}
+        <p class="note">순위는 한 답변에서 각 ${many}이 처음 언급된 순서가 아니라, ${many}별 언급 응답 수로 비교합니다.</p></article>`);
+      $('brand-table').querySelectorAll('tbody tr').forEach((row, i) => { if (brands.rows[i][1] === '자사') row.classList.add('own'); });
+    }
+    // 네이버 블로그 전체 통계: 기획 매니저가 초안에서 넣은 캡처와 요약
+    const naverImages = (brief.naver?.images ?? []).filter(name => embeddedImages[name]);
+    if ((naverImages.length || brief.naver?.summary) && $('published') && !gone('naver-stats')) {
+      const shots = `<div>${naverImages.map((name, i) => `<button class="big-naver" type="button" aria-label="통계 캡처 ${i + 1} 확대" data-src="${escape(name)}"><img alt="${report.month}월 네이버 블로그 통계 ${i + 1}" src="${escape(embeddedImages[name])}"></button>`).join('')}</div>`;
+      $('published').insertAdjacentHTML('beforebegin', `<section id="naver-stats" class="panel supp"><h3>네이버 블로그 전체 통계</h3>
+        <p class="note">${report.year}년 ${report.month}월 블로그 전체 이용 현황입니다. ${report.month}월에 새로 발행한 글만의 합계가 아닙니다.</p>
+        ${brief.naver.summary ? `<details open class="ncharts"><summary>${escape(brief.naver.summary)}</summary>${naverImages.length ? shots : ''}</details>` : `<div class="ncharts">${shots}</div>`}</section>`);
+      document.querySelectorAll('.big-naver').forEach(button => button.addEventListener('click', () => showCapture('네이버 블로그 전체 통계', embeddedImages[button.dataset.src], button.querySelector('img').alt)));
+    }
+    // 발행 목록 위 안내(순위 확인일 등). 인쇄본에는 화면에서만 되는 일을 한 줄 덧붙입니다.
+    const listNote = brief.publishedNote ?? '';
+    if ($('publication-summary') && (listNote || report.editing)) $('publication-summary').insertAdjacentHTML('afterend',
+      `<p class="note listnote"><span${report.editing ? ' data-prose="bf-publishedNote"' : ''}>${escape(listNote)}</span>${report.editing ? '' : ' <span class="p-only">제목을 선택하면 글이 열립니다. 검색 순위 캡처는 HTML에서 볼 수 있습니다.</span>'}</p>`);
+    // 캡처는 참고자료의 맨 끝에 둡니다. 접어 둔 보충 자료는 인쇄할 때만 펼칩니다.
+    const evidence = $('ai-evidence');
+    if (evidence && !evidence.hidden) appendix.lastElementChild.append(evidence);
+    appendix.querySelectorAll('details').forEach(node => {
+      let wasOpen = false;
+      addEventListener('beforeprint', () => { wasOpen = node.open; node.open = true; });
+      addEventListener('afterprint', () => { node.open = wasOpen; });
+    });
   }
   const links = [['top', '요약'], ['b-results', '성과'], ['b-gaps', '보완점'], ['b-work', '주요 작업'], ['b-next', `${report.nextMonth}월 방향`], ['b-goals', `${report.nextMonth}월 목표`], ['appendix', '참고자료']];
   document.querySelector('header nav').innerHTML = links.filter(([id]) => id === 'top' || $(id)).map(([id, label]) => `<a href="#${id}">${escape(label)}</a>`).join('');
@@ -424,7 +490,7 @@ if (report.editing) {
   const add = (node, key, label) => { if (node && key && !node.closest('[hidden]')) boxes.push([node, key, label]); };
   const each = (selector, read) => document.querySelectorAll(selector).forEach(node => add(node, ...read(node)));
   each('#readout article', node => { const title = node.querySelector('strong').textContent; return ['summary:' + title, '요약 · ' + title]; });
-  each('#metrics .card', node => { const title = node.querySelector('h3').textContent; return ['metric:' + title, title]; });
+  each('#metrics .card', node => ['metric:' + node.dataset.metric, node.querySelector('h3').textContent]);
   add(document.querySelector('.metric-guide'), 'definitions', '지표 설명');
   each('.evidence-panel', node => [node.dataset.box, node.getAttribute('aria-label')]);
   add($('new-questions'), 'new-questions', '이번 달 새로 노출된 질문');
@@ -432,6 +498,8 @@ if (report.editing) {
   add($('type-rates'), 'type-rates', '질문 유형별 · AI별 인용률과 언급률');
   add($('competitors')?.closest('article'), 'competitors', terms.competitorsTitle);
   add($('cited'), 'cited', '현재 인용·언급되고 있는 질문');
+  add($('brand-table'), 'brand-table', '병원별 비교표');
+  add($('naver-stats'), 'naver-stats', '네이버 블로그 전체 통계');
   add($('gsc')?.closest('article'), 'gsc', '구글 검색 성과');
   add(document.querySelector('.ga-panel'), 'ga', '홈페이지 유입 분석');
   add(document.querySelector('#published .panel'), 'published', `${report.month}월 발행 콘텐츠`);

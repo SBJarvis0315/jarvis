@@ -153,3 +153,67 @@ def test_edited_body_survives_regeneration_unless_forced(tmp_path, monkeypatch):
 def test_regular_reports_do_not_carry_brief_fields(full_work):
     report = model.build(full_work["data"])["report"]
     assert report["brief"] is None and report["summary"]
+
+
+def test_gap_is_the_count_difference_over_all_answers(tmp_path):
+    """반올림한 언급률끼리 빼면 3.4%p 가 되는 경우에도, 언급 건수 차이(28건)를 전체 답변(848건)으로 나눈 3.3%p 를 씁니다."""
+    data = {"competitors": "참포도\t2.6\t2.9\n우리들\t5.8\t6.3",
+            "brandTable": "우리들\t기존\t49\t53\t6.3\t29\t33\t8\t26\t27\t106\n참포도\t자사\t22\t25\t2.9\t231\t236\t7\t95\t93\t106"}
+    group = brief_math._groups(data, (848, 848))[0]
+    assert group["current"]["top"]["gap"] == 3.3 and group["previous"]["top"]["gap"] == 3.2
+    assert [item["name"] for item in group["cited"]] == ["참포도", "우리들"]
+    assert brief_math._groups({"competitors": data["competitors"]})[0]["current"]["top"]["gap"] == 3.4  # 건수를 모를 때만
+
+
+def test_near_is_only_for_ratio_targets_and_new_rows_are_marked():
+    assert brief_math.judge("3.0% 이상", "2.9% (25/848)") == "근접"
+    assert brief_math.judge("1위와 3.0%p 이내", "1위와 3.3%p · 2위와 1.3%p (보정 후)") == "미달"
+    assert brief_math.judge("2위와 1.0%p 이내", "3위 (2위와 0.9%p)") == "달성"
+    assert brief_math.judge("7위 이내", "7위 (1,520개 도메인 중)") == "달성"
+    assert brief_math.judge("2위 유지", "3위") == "미달"
+    rows = brief_math.goal_rows([["브랜드 점유율 · AEO 노출", brief_math.NO_TARGET, "9.6% (25/261)", "", "10.0% 이상"]])
+    assert rows[0][3] == "신규"
+
+
+def test_brand_table_counts_cited_answers_by_registered_domain():
+    from monthlyreport import sohamath
+
+    def run(day, said):
+        answers = [{"channel": "Gemini", "answered": True, "mentioned": "우리" in said, "own_citations": ["https://own.kr/a"],
+                    "brands": said, "domains": ["own.kr", "rival.kr"]},
+                   {"channel": "Claude", "answered": True, "mentioned": False, "own_citations": [], "brands": ["경쟁"],
+                    "domains": ["rival.kr", "rival.com"]}]
+        return {"date": day, "competitors": [{"name": "우리", "visibility": 50.0, "own": True, "count": int("우리" in said)},
+                                             {"name": "경쟁", "visibility": 100.0, "count": 2}],
+                "prompts": [{"id": "p", "text": "질문", "category": "추천", "answers": answers}]}
+
+    rows = sohamath.brand_table(run("2026-10-31", ["경쟁"]), run("2026-11-30", ["우리", "경쟁"]),
+                                {"우리": ["own.kr"], "경쟁": ["rival.kr", "rival.com"]}, [])
+    table = {row[0]: row for row in rows}
+    assert table["경쟁"][5:8] == ["2", "2", "2"]  # 한 답변에서 두 도메인을 인용해도 답변 수는 1건씩
+    assert table["우리"][1] == "자사" and table["우리"][6] == "1"
+
+
+def test_brief_client_file_drops_hidden_data_and_plans(full_work):
+    work = copy.deepcopy(full_work)
+    body = {"summary": "요약입니다.", "sections": {"results": [["소제목", "본문"]], "notes": [["보충 제목", "보충 본문"], ["", ""]]},
+            "goalsNote": "평가 기준입니다.", "publishedNote": "순위 확인 안내입니다.",
+            "goals": [["브랜드 언급률", "목표 없음", "", "신규", ""]]}
+    source = workspace.convert("brief", body, work["data"]["client"], work["data"]["period"])
+    work["data"].update(source["data"])
+    work["data"]["hiddenBoxes"] = "ga\t홈페이지 유입 분석"
+    html = render.client_html(work)
+    report = json.loads(next(line for line in html.splitlines() if line.startswith("const report = "))[15:-1])
+    assert report["analytics"] is None and report["plans"] == [] and report["search"]
+    assert report["brief"]["notes"] == [["보충 제목", "보충 본문"]] and report["brief"]["goalsNote"] == "평가 기준입니다."
+    assert render.goals_of(html) == [["브랜드 언급률", "목표 없음", "", "신규", ""]]
+    assert render.goals_of(render.studio_html(work)) == [["브랜드 언급률", "목표 없음", "", "신규", ""]]
+
+
+def test_client_defaults_apply_only_from_the_first_brief_month():
+    assert workspace.brief_settings("참포도나무병원", "2026-10") is None
+    settings = workspace.brief_settings("참포도나무병원", "2026-12")
+    assert settings["hidden"] == [["ga", "홈페이지 유입 분석"]] and len(settings["targets"]["2026-12"]) == 10
+    assert workspace.brief_settings("쉬즈메디병원", "2026-12") is None
+    assert workspace._brand_domains({"가": ["a.kr"]}, {"brand_domains": {"가": ["a.kr", "b.kr/"], "나": ["c.kr"]}}) == \
+        {"가": ["a.kr", "b.kr"], "나": ["c.kr"]}

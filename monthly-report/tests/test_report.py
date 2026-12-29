@@ -108,7 +108,7 @@ def champ(day: str, counts: dict[str, int]) -> dict:
 
 
 def test_competitor_groups_match_the_delivered_november_report():
-    """참포도나무병원 11월: 모니터링 12.6%(25/199) 3위, AEO 노출 9.6%(25/261) 4위 — 전월은 12.6% 3위, 8.7% 5위."""
+    """참포도나무병원 11월: 모니터링 12.6%(25/199) 3위, AEO 노출 9.6%(25/261) 4위 — 전월은 12.6% 3위, 8.6% 5위(제일정형외과병원 11월 1일 언급 24회)."""
     custom = workspace.profile("참포도나무병원")
     previous = champ("2026-11-01", CHAMP_1101)
     # 확인된 혼입 답변(설정에 적힌 것)을 원본에 그대로 둡니다. 계산할 때 빠져야 합니다.
@@ -119,7 +119,7 @@ def test_competitor_groups_match_the_delivered_november_report():
                               custom=custom)
     rows = {row[0]: row[1:] for row in tables.parse("metrics", result.data["metrics"])}
     assert rows["브랜드 점유율 · 모니터링 그룹"] == ["12.6", "12.6", "그룹 언급 199회 중 25회"]
-    assert rows["브랜드 점유율 · AEO 노출 그룹"] == ["8.7", "9.6", "그룹 언급 261회 중 25회"]
+    assert rows["브랜드 점유율 · AEO 노출 그룹"] == ["8.6", "9.6", "그룹 언급 261회 중 25회"]
     assert rows["브랜드 순위 · 모니터링 그룹"] == ["3", "3", "10곳 중"]
     assert rows["브랜드 순위 · AEO 노출 그룹"] == ["5", "4", "15곳 중"]
     assert "브랜드 점유율" not in rows and "브랜드 순위" not in rows
@@ -520,6 +520,10 @@ class FakeSoha:
                  "isMentioned": model == "gemini" and prompt == "p1", "citedOwnDomain": (day, prompt, model) in self.cited,
                  "mentionedBrands": [{"name": "다른병원"}] if model == "chatgpt" else [{"name": "쉬즈메디병원"}]}
                 for model in ("gemini", "chatgpt")]}
+        if name == "soha_get_site_settings":
+            return {"competitors": [{"name": "다른병원", "domain": "other.example/"}]}
+        if name == "soha_list_competitors":
+            return {"counts": {"brands": [{"name": "쉬즈메디병원", "domain": "shesmedi.co.kr"}]}}
         raise AssertionError(name)
 
 
