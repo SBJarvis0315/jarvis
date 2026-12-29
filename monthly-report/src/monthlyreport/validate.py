@@ -156,7 +156,7 @@ def known_numbers(data: dict[str, str]) -> list[float]:
         known.update(found)
         return found
 
-    for name in ("metrics", "channels", "categories", "competitors", "search", "ga", "gaChannels"):
+    for name in ("metrics", "channels", "categories", "competitors", "search", "ga", "gaChannels", "typeRates"):
         for row in tables.parse(name, data.get(name, "")):
             for cell in row[1:]:
                 add(cell)
@@ -187,6 +187,16 @@ def known_numbers(data: dict[str, str]) -> list[float]:
         known.update({year, month, 12 if month == 1 else month - 1, 1 if month == 12 else month + 1})
     except ValueError:
         pass
+    # 성과·운영계획 양식: 사실표와 목표 표의 숫자, 분석 기준일, 글 제목 속 숫자
+    add(data.get("briefFacts", ""))
+    add(data.get("goals", ""))
+    for cells in tables.parse("sohaSource", data.get("sohaSource", ""))[:1]:
+        for day in cells[:2]:
+            add(day.replace("-", " "))
+    if data.get("mode") == tables.BRIEF:
+        for name in ("published", "upcoming"):
+            for row in tables.parse(name, data.get(name, "")):
+                add(row[1] if len(row) > 1 else "")
     return sorted(known)
 
 
@@ -322,7 +332,8 @@ def validate(work: Any) -> Result:
             )
 
     setup = data.get("mode", "") == tables.SETUP
-    if data.get("mode", "") not in ("", tables.SETUP):
+    brief = data.get("mode", "") == tables.BRIEF
+    if data.get("mode", "") not in ("", tables.SETUP, tables.BRIEF):
         result.fails.append(f"양식(mode) 값을 알 수 없습니다: {data.get('mode')!r}")
     if setup:
         _check_setup(data, result)
@@ -350,6 +361,9 @@ def validate(work: Any) -> Result:
     labels = {"achievement": "이번 달 완료한 작업" if setup else "이번 달 성과",
               "improvement": "진행 중인 작업" if setup else "개선할 부분", "next": "다음 달에 할 일",
               "plans": "다음 달 계획" if setup else "개선 계획", "searchNote": "구글 검색 집계 메모", "gaNote": "GA4 집계 메모"}
+    if brief:
+        _check_brief(data, result, known)
+        labels = {name: label for name, label in labels.items() if name in tables.NOTE_FIELDS}
     for name, label in labels.items():
         text = data.get(name, "")
         if name in tables.PROSE_FIELDS and not text.strip():
@@ -367,13 +381,52 @@ def validate(work: Any) -> Result:
     words = internal_words(data.get("upcomingPlan", "") + "\n" + data.get("upcoming", ""))
     if words:
         result.reviews.append(f"‘발행 예정 콘텐츠’에 내부용 표현이 있습니다: {', '.join(words)}")
-    if not tables.parse("plans", data.get("plans", "")):
+    if not brief and not tables.parse("plans", data.get("plans", "")):
         result.reviews.append("다음 달 계획이 비어 있습니다." if setup else "개선 계획이 비어 있습니다.")
     if not data.get("search", "").strip() and data.get("searchNote", "").strip():
         result.reviews.append("구글 검색 수치가 없는데 집계 메모만 있습니다. 화면에는 표시되지 않습니다.")
     if not (data.get("ga", "").strip() or data.get("gaChannels", "").strip()) and data.get("gaNote", "").strip():
         result.reviews.append("GA4 수치가 없는데 집계 메모만 있습니다. 화면에는 표시되지 않습니다.")
     return result
+
+
+def _check_brief(data: dict[str, str], result: Result, known: list[float]) -> None:
+    """성과·운영계획 양식: 본문과 목표 표."""
+    import json
+
+    text = data.get("brief", "")
+    try:
+        if not isinstance(json.loads(text) if text.strip() else {}, dict):
+            raise ValueError
+    except ValueError:
+        result.fails.append("본문(brief)의 형식이 깨졌습니다. 다시 생성해 주세요.")
+        return
+    body = tables.brief(text)
+    titles = dict(tables.BRIEF_SECTIONS)
+    parts = [("요약", str(body["summary"])), ("확인·요청사항", str(body["requests"]))]
+    for key, items in body["sections"].items():  # type: ignore[union-attr]
+        label = titles[key].replace("{next}월 ", "다음 달 ")
+        if not items:
+            result.reviews.append(f"‘{label}’ 장이 비어 있어 고객용에는 나오지 않습니다.")
+        for index, (head, content) in enumerate(items, 1):
+            if not head or not content:
+                result.reviews.append(f"‘{label}’ {index}번째 항목에 {'소제목' if not head else '본문'}이 없습니다.")
+            parts.append((f"{label} {index}번째 항목", f"{head}\n{content}"))
+    if not str(body["summary"]).strip():
+        result.reviews.append("‘요약’이 비어 있습니다.")
+    goals = tables.parse("goals", data.get("goals", ""))
+    if not goals:
+        result.reviews.append("목표 표가 비어 있습니다.")
+    elif not any(len(row) > 4 and row[4] for row in goals):
+        result.reviews.append("다음 달 목표가 한 줄도 없습니다.")
+    parts.append(("목표 표", "\n".join(" ".join(row) for row in goals)))
+    for label, content in parts:
+        words = internal_words(content)
+        if words:
+            result.reviews.append(f"‘{label}’에 내부용 표현이 있습니다: {', '.join(words)}")
+        strange = unknown_numbers(content, known) if label != "목표 표" else []
+        if strange:
+            result.reviews.append(f"‘{label}’에 자료에서 확인되지 않는 숫자가 있습니다: {', '.join(strange)}")
 
 
 def _check_setup(data: dict[str, str], result: Result) -> None:

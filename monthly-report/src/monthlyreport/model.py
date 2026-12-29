@@ -17,6 +17,16 @@ SETUP_TITLES = ("이번 달 완료한 작업", "진행 중인 작업", "다음 �
 HOSPITAL = re.compile(r"병원|의원|클리닉|치과|한의원|외과|내과|안과|피부과")
 
 
+def _type_rates(rows: list[list[str]]) -> list[list[Any]]:
+    grouped: dict[str, list[Any]] = {}
+    for kind, channel, questions, *cells in rows:
+        entry = grouped.setdefault(kind, [kind, 0, []])
+        if channel == tables.ALL_CHANNELS:
+            entry[1] = int(tables.number(questions) or 0)
+        entry[2].append([channel, *cells])
+    return list(grouped.values())
+
+
 def terms(client: str, industry: str = "", grouped: bool = False) -> dict[str, Any]:
     """업종에 맞는 표현. 병원이 아닌 고객사에 '병원·환자·내원'이 남지 않게 합니다.
 
@@ -40,6 +50,7 @@ def terms(client: str, industry: str = "", grouped: bool = False) -> dict[str, A
                  "그룹마다 기준이 달라 서로 비교하지 않습니다.")
         rank = f"비교 그룹 안에서 {many}을 브랜드 언급 수 기준으로 비교한 순위입니다."
     return {
+        "name": name,
         "comparisonNote": f"{name}이 언급되거나 {content}가 인용된 응답 비율",
         "newQuestionsNote": f"전월에 노출되지 않았던 질문에서 {name}이 언급되거나 {content}가 인용됐습니다.",
         "competitorsTitle": competitors,
@@ -65,12 +76,13 @@ def build(data: dict[str, str]) -> dict[str, Any]:
     rows = {field: tables.parse(field, data.get(field, "")) for field in tables.COLUMNS}
 
     setup = data.get("mode") == tables.SETUP
-    summary = [
+    brief = data.get("mode") == tables.BRIEF
+    summary = [] if brief else [
         [title, data.get(field, "").strip(), field]
         for title, field in zip(SETUP_TITLES if setup else TITLES, tables.PROSE_FIELDS, strict=True)
         if data.get(field, "").strip()
     ]
-    plans = [
+    plans = [] if brief else [
         [[*row, "", "", ""][i] for i in range(3)]
         for row in rows["plans"] if any(cell for cell in row)
     ]
@@ -122,6 +134,8 @@ def build(data: dict[str, str]) -> dict[str, Any]:
         "summary": summary, "plans": plans, "remarks": str(data.get("remarks", "")).strip(), "aiMetrics": metrics,
         "newQuestions": [[topic, questions] for topic, questions in newly.items()],
         "channels": pairs("channels"), "categories": pairs("categories"),
+        # 질문 유형을 따로 정한 고객사만: [유형, 질문 수, [[채널, 답변 수, 인용 수, 인용률, 전월 인용률, 언급 수, 언급률, 전월 언급률]]]
+        "typeRates": _type_rates(rows["typeRates"]),
         "competitors": pairs("competitors", percent=True),
         # 경쟁 비교를 그룹으로 나눠 보는 고객사만: [그룹 이름, [구성]] 과 안내 문구
         "competitorGroups": [[row[0], row[1].split("|")] for row in rows["competitorGroups"]],
@@ -140,6 +154,8 @@ def build(data: dict[str, str]) -> dict[str, Any]:
             "planning": [[*row, "", "", ""][:4] for row in rows["planning"]],
             "cited": [row[0] for row in rows["prompts"] if row[3] == "1"],
         } if setup else None,
+        # 성과·운영계획 양식일 때만: 요약, 본문 네 장, 목표 표, 요청사항
+        "brief": _brief(data, month) if brief else None,
     }
 
     published: dict[str, list[list[Any]]] = {"long": [], "short": [], "naver": []}
@@ -150,6 +166,17 @@ def build(data: dict[str, str]) -> dict[str, Any]:
     return {
         "report": report, "publishedPosts": published, "upcomingPosts": upcoming(rows["upcoming"], rows["upcomingPlan"]),
         "outputTitle": tables.output_name(data["client"], data["period"]),
+    }
+
+
+def _brief(data: dict[str, str], month: int) -> dict[str, Any]:
+    body = tables.brief(data.get("brief", ""))
+    following = 1 if month == 12 else month + 1
+    return {
+        "summary": body["summary"],
+        "sections": [[key, title.format(next=following), body["sections"][key]] for key, title in tables.BRIEF_SECTIONS],
+        "requests": body["requests"],
+        "goals": [[*row, "", "", "", "", ""][:5] for row in tables.parse("goals", data.get("goals", ""))],
     }
 
 

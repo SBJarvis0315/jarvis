@@ -249,9 +249,20 @@ def test_t04_truncated_sources_are_not_counted_as_zero():
 
 def test_t04_summary_and_detail_disagreement_is_flagged():
     current = analysis("2026-11-30", cited=94)
+    for summary in ({"answers": 500, "cited": 94}, {"answers": 512, "cited": 90}, {"answers": 520, "cited": 99}):
+        current["summary"] = summary  # 답변 수가 다르거나 요약의 인용 수가 더 적으면 빠진 답변이 있을 수 있습니다.
+        counts, reason = sohamath.citation_counts(current)
+        assert counts is None and "다릅니다" in reason
+
+
+def test_t04_summary_that_adds_up_site_addresses_gives_way_to_answer_counts():
+    """사이트 주소가 둘이면 요약은 주소별 인용 답변 수를 더합니다(두 주소를 함께 인용한 답변이 두 번)."""
+    current = analysis("2026-11-30", cited=94)
     current["summary"] = {"answers": 512, "cited": 99}
-    counts, reason = sohamath.citation_counts(current)
-    assert counts is None and "다릅니다" in reason
+    assert sohamath.citation_counts(current) == ((94, 512), "")
+    result = sohamath.compute(None, current, period="2026-11", domain="shesmedi.co.kr")
+    row = next(r for r in tables.parse("metrics", result.data["metrics"]) if r[0] == "우리 사이트 인용률")
+    assert row[2] == "18.4" and not any("다릅니다" in note for note in result.warnings)
 
 
 def test_two_citation_rows_fail(full_work):
@@ -551,7 +562,7 @@ def test_soha_collector_holds_citation_rate_when_summary_disagrees():
     from monthlyreport import soha_source, sohamath
 
     fake = FakeSoha()
-    fake.summary_cited = {"2026-11-30": 3}
+    fake.summary_cited = {"2026-11-30": 1}  # 요약이 답변별 집계(2건)보다 적으면 빠뜨린 답변이 있을 수 있습니다.
     raw = soha_source.collect(fake, "2026-11", "shesmedi.co.kr")
     result = sohamath.compute(raw["previous"], raw["current"], period="2026-11", domain="shesmedi.co.kr")
     assert tables.CITATION_KPI not in result.data["metrics"]
@@ -1066,3 +1077,89 @@ def test_every_percentage_keeps_one_decimal(full_work, tmp_path, monkeypatch):
                                         "plans": [["제목", "노출률 30% 달성", "노출률 30%"]]}, "쉬즈메디병원", "2026-11")
     assert prose["data"]["achievement"] == "노출률이 28.0%로 올랐습니다."
     assert tables.parse("plans", prose["data"]["plans"]) == [["제목", "노출률 30.0% 달성", "노출률 30.0%"]]
+
+
+# ── 고객사가 정한 질문 유형 ─────────────────────────────────────────
+def test_fixed_question_types_replace_soha_categories_and_split_the_two_rates():
+    before, after = analysis("2026-10-31", cited=60, mentioned=20), analysis("2026-11-30", cited=94, mentioned=40)
+    texts = [prompt["text"] for prompt in after["prompts"]]
+    custom = {"question_types": {"from": "2026-11", "types": {"정보형": texts[:40], "추천형": [" ".join(texts[40]) + " ", *texts[41:63]]}}}
+    result = sohamath.compute(before, after, period="2026-11", domain="shesmedi.co.kr", custom=custom)
+    rows = tables.parse("typeRates", result.data["typeRates"])
+    assert [row[0] for row in rows if row[1] == tables.ALL_CHANNELS] == ["정보형", "추천형", tables.UNTYPED]
+    whole = {row[0]: row for row in rows if row[1] == tables.ALL_CHANNELS}
+    # 앞에서부터 94개 답변이 인용, 40개가 언급입니다. 정보형은 질문 40개 × 채널 8개 = 답변 320개.
+    assert whole["정보형"][2:] == ["40", "320", "94", "29.4", "18.8", "40", "12.5", "6.3"]
+    assert whole["추천형"][2:6] == ["23", "184", "0", "0"]  # 띄어쓰기만 다른 질문은 같은 질문으로 봅니다
+    assert whole[tables.UNTYPED][2] == "1" and any("분류되지 않아" in note for note in result.warnings)
+    assert [row[1] for row in rows[:4]] == [tables.ALL_CHANNELS, "ChatGPT", "Claude", "Perplexity"]
+    assert {row[1] for row in tables.parse("prompts", result.data["prompts"])} == {"정보형", "추천형", tables.UNTYPED}
+    report = model.build({"client": "법무법인 가나", "period": "2026-11", **result.data})["report"]
+    assert [(kind, questions, len(cells)) for kind, questions, cells in report["typeRates"]] == [("정보형", 40, 9), ("추천형", 23, 9), (tables.UNTYPED, 1, 9)]
+
+    # 설정이 없거나 시작 월 전이면 기본 양식 그대로입니다.
+    plain = sohamath.compute(before, after, period="2026-11", domain="shesmedi.co.kr")
+    assert "typeRates" not in plain.data
+    custom["question_types"]["from"] = "2026-12"
+    assert "typeRates" not in sohamath.compute(before, after, period="2026-11", domain="shesmedi.co.kr", custom=custom).data
+
+
+def test_unreadable_sources_leave_the_citation_side_empty_in_type_rates():
+    after = analysis("2026-11-30", cited=10, mentioned=5)
+    after["prompts"][0]["answers"][0]["own_citations"] = None
+    after.pop("summary", None)
+    custom = {"question_types": {"types": {"정보형": [prompt["text"] for prompt in after["prompts"]]}}}
+    pairs = sohamath._dedupe(after)
+    sohamath._retype(after, custom["question_types"])
+    rows = sohamath.type_rates([], pairs, ["정보형"])
+    assert rows[0][4:7] == ["", "", ""] and rows[0][7] == "5"
+
+
+def test_tracking_marks_added_by_ai_services_are_dropped_from_cited_links():
+    assert workspace._plain_link("https://daese.co.kr/?utm_source=chatgpt.com") == "https://daese.co.kr/"
+    assert workspace._plain_link("https://a.kr/post?id=3&utm_source=chatgpt.com&UTM_medium=x") == "https://a.kr/post?id=3"
+    assert workspace._plain_link("https://a.kr/글/?p=12") == "https://a.kr/글/?p=12"
+    assert workspace._plain_link("") == ""
+
+
+# ── 답변 원자료 파일 ───────────────────────────────────────────────
+def test_answer_file_is_made_only_for_configured_clients_and_uses_their_types(tmp_path, monkeypatch):
+    import csv
+
+    settings = {"법무법인 가나": {"answer_file": True, "question_types": {"types": {"정보형": ["질문 둘"], "추천형": ["질문  하나"]}}}}
+    monkeypatch.setattr(workspace, "profiles", lambda: settings)
+    home = tmp_path
+    (home / "soha-csv").mkdir()
+    head = ["분석 날짜", "프롬프트 ID", "프롬프트 내용", "카테고리", "분석 모델", "인용 여부", "언급 여부", "인용 및 언급 여부",
+            "언급 순위", "응답 텍스트", "인용 출처", "출처 수", "마지막 분석 시각"]
+    with (home / "soha-csv" / "2026-12-31.csv").open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(head)
+        writer.writerow(["2026-12-31", "id-1", "질문 하나", "추천", "Gemini", "true", "false", "false", "", "답변, 쉼표와\n줄바꿈", "https://a.kr/1 | https://b.kr/2", "2", "x"])
+        writer.writerow(["2026-12-31", "id-1", "질문 하나", "추천", "ChatGPT", "false", "true", "false", "1", "답변", "", "0", "x"])
+        writer.writerow(["2026-12-31", "id-2", "질문 둘", "개념", "Gemini", "false", "false", "false", "", "답변", "", "0", "x"])
+        writer.writerow(["2026-12-31", "id-3", "새 질문", "개념", "Gemini", "false", "false", "false", "", "답변", "", "0", "x"])
+    work = {"data": {"client": "법무법인 가나", "period": "2026-12", "sohaSource": "2026-11-30\t2026-12-31\tsite\tgana.kr\t\t"}}
+    path = workspace.answer_file(work, home)
+    assert path.name == "26.12 법무법인 가나 답변 원자료.csv"
+    with path.open(encoding="utf-8-sig", newline="") as handle:
+        rows = list(csv.reader(handle))
+    assert tuple(rows[0]) == workspace.ANSWER_HEAD and "프롬프트 ID" not in rows[0]
+    assert [(row[1], row[2], row[3]) for row in rows[1:]] == [
+        ("정보형", "질문 둘", "Gemini"), ("추천형", "질문 하나", "ChatGPT"), ("추천형", "질문 하나", "Gemini"), (tables.UNTYPED, "새 질문", "Gemini")]
+    assert rows[3][4:9] == ["O", "X", "", "답변, 쉼표와\n줄바꿈", "https://a.kr/1\nhttps://b.kr/2"]
+
+    settings["법무법인 가나"].pop("answer_file")
+    assert workspace.answer_file(work, home) is None  # 설정이 없는 고객사는 만들지 않습니다
+    settings["법무법인 가나"]["answer_file"] = True
+    work["data"]["sohaSource"] = "2026-11-30\t2026-12-30\tsite\tgana.kr\t\t"
+    assert workspace.answer_file(work, home) is None  # 기준 분석의 내보내기가 없으면 만들지 않습니다
+
+
+def test_missing_answer_export_is_left_for_review_only_when_the_client_wants_the_file(monkeypatch):
+    raw = {"expected_domain": "shesmedi.co.kr", "previous": None, "current": analysis("2026-11-30", cited=94),
+           "answers_error": "내려받지 못했습니다."}
+    monkeypatch.setattr(workspace, "profiles", lambda: {})
+    assert not any("답변 원자료" in note for note in workspace.convert("soha", raw, "쉬즈메디병원", "2026-11")["warnings"])
+    monkeypatch.setattr(workspace, "profiles", lambda: {"쉬즈메디병원": {"answer_file": True}})
+    assert any("답변 원자료" in note for note in workspace.convert("soha", raw, "쉬즈메디병원", "2026-11")["warnings"])

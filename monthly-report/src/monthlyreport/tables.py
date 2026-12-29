@@ -34,17 +34,23 @@ COLUMNS: dict[str, tuple[int, int]] = {
     "upcoming": (2, 2),
     "upcomingPlan": (3, 3),
     "planning": (2, 4),
+    "goals": (1, 5),
+    "typeRates": (10, 10),
 }
 
 #: 끝 열이 비어도 되는 표 → 꼭 있어야 하는 앞쪽 열 수
-REQUIRED: dict[str, int] = {"search": 3, "ga": 3, "gaChannels": 3, "prompts": 2, "plans": 1, "upcomingPlan": 1, "planning": 2}
+REQUIRED: dict[str, int] = {"search": 3, "ga": 3, "gaChannels": 3, "prompts": 2, "plans": 1, "upcomingPlan": 1, "planning": 2, "goals": 1, "typeRates": 4}
 
 PROSE_FIELDS = ("achievement", "improvement", "next")
 NOTE_FIELDS = ("searchNote", "gaNote")
 #: 고객용 HTML 에 절대 넣지 않는 내부 필드
-INTERNAL_FIELDS = ("searchSource", "gaSource", "sohaSource", "industry")
+INTERNAL_FIELDS = ("searchSource", "gaSource", "sohaSource", "industry", "briefFacts")
 
-SOHA_FIELDS = ("metrics", "prompts", "channels", "categories", "competitors", "soha")
+SOHA_FIELDS = ("metrics", "prompts", "channels", "categories", "competitors", "soha", "typeRates")
+#: 고객사가 정한 질문 유형(clients.json 의 question_types)에 없는 질문
+UNTYPED = "미분류"
+#: 유형별 표에서 채널을 합친 줄
+ALL_CHANNELS = "전체"
 #: 지표 이름 뒤에 비교 그룹을 붙일 때의 구분 기호(예: "브랜드 점유율 · 모니터링 그룹")
 GROUP_MARK = " · "
 METRIC_NAMES = ("질문 커버리지율", "브랜드 점유율", "브랜드 언급률", "우리 사이트 인용률", "브랜드 순위")
@@ -66,6 +72,15 @@ EMPTY = ("", "—")
 
 #: 콘텐츠 발행 전(세팅 월) 양식 — data["mode"] 값
 SETUP = "setup"
+#: 성과·운영계획 양식 — data["mode"] 값. 글로 쓴 해석과 계획이 본문이고, 지표·발행 목록은 참고자료로 뒤에 붙습니다.
+BRIEF = "brief"
+#: 본문 네 장(열쇠, 제목). {next} 는 다음 달 숫자로 바뀝니다. 목표 표와 요청사항은 그 뒤에 따로 붙습니다.
+BRIEF_SECTIONS = (
+    ("results", "이번 달 성과와 해석"),
+    ("gaps", "미진했던 점과 보완이 필요한 이유"),
+    ("work", "주요 작업 및 특이사항"),
+    ("next", "{next}월 운영 방향과 제안"),
+)
 #: 작업 내역 기본 카드(제목, 설명). 줄이 하나도 없는 카드는 고객용에 나오지 않습니다.
 SETUP_CARDS = (
     ("발행 채널 결정",
@@ -101,6 +116,36 @@ def setup_cards(text: str) -> list[dict[str, object]]:
                       "items": [clean_cell(line) for line in item.get("items") or [] if clean_cell(line)],
                       "docs": [d for d in docs if d[0] or d[1]]})
     return cards
+
+
+def clean_text(value: object) -> str:
+    """여러 줄 글. 탭만 공백으로 바꾸고 줄바꿈은 둡니다(빈 줄은 하나로)."""
+    text = re.sub(r"[\t\r]+", " ", "" if value is None else str(value))
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(line.strip() for line in text.split("\n"))).strip()
+
+
+def brief(text: str) -> dict[str, object]:
+    """성과·운영계획 양식의 본문. 깨진 값은 빈 본문입니다(검사가 따로 알립니다).
+
+    {"summary": 글, "sections": {열쇠: [[소제목, 본문], …]}, "requests": 글(한 줄에 하나)}"""
+    import json
+
+    try:
+        raw = json.loads(text) if text and text.strip() else {}
+    except ValueError:
+        raw = {}
+    raw = raw if isinstance(raw, dict) else {}
+    given = raw.get("sections") if isinstance(raw.get("sections"), dict) else raw
+    sections = {}
+    for key, _ in BRIEF_SECTIONS:
+        items = []
+        for item in given.get(key) if isinstance(given.get(key), list) else []:
+            if isinstance(item, (list, tuple)) and item:
+                title, body = clean_cell(item[0]), clean_text(item[1] if len(item) > 1 else "")
+                if title or body:
+                    items.append([title, body])
+        sections[key] = items
+    return {"summary": clean_text(raw.get("summary")), "sections": sections, "requests": clean_text(raw.get("requests"))}
 
 
 def merge_setup(provided: list[dict[str, object]]) -> list[dict[str, object]]:

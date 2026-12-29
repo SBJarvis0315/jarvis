@@ -229,7 +229,8 @@ def start(notion: Client, row: str) -> dict[str, Any]:
     # 팀원이 고친 파일은 '초안' 칸의 파일을 바꿔 올리면 됩니다(예전 '고친 편집본' 칸이 남아 있고 파일이 있으면 그것이 먼저).
     # '최종본' 칸은 기획 매니저가 고객용 HTML 을 넣는 칸이라 읽지도 쓰지도 않습니다.
     files = props.get("고친 편집본", {}).get("files") or props.get(draft_column(notion), {}).get("files") or []
-    if files:
+    files = [item for item in files if str(item.get("name", "")).lower().endswith((".html", ".htm"))] or files[-1:]
+    if files:  # 초안 칸에는 답변 원자료 같은 다른 파일도 함께 있을 수 있습니다. 초안은 HTML 입니다.
         latest = files[-1]
         url = latest[latest["type"]]["url"]
         response = requests.get(url, timeout=120)
@@ -247,11 +248,11 @@ def start(notion: Client, row: str) -> dict[str, Any]:
     return info
 
 
-def upload(notion: Client, path: Path, name: str) -> str:
-    created = notion.call("POST", "/file_uploads", json={"filename": name, "content_type": "text/html"})
+def upload(notion: Client, path: Path, name: str, kind: str = "text/html") -> str:
+    created = notion.call("POST", "/file_uploads", json={"filename": name, "content_type": kind})
     response = notion.session.post(
         f"{API}/file_uploads/{created['id']}/send",
-        files={"file": (name, path.read_bytes(), "text/html")},
+        files={"file": (name, path.read_bytes(), kind)},
         headers={"Content-Type": None}, timeout=300,
     )
     if not response.ok:
@@ -271,7 +272,13 @@ def deliver(notion: Client, row: str, client: str, period: str,
     target = home / name
     target.write_text(render.studio_html(work), encoding="utf-8")
     upload_id = upload(notion, target, name)
+    attached = [{"type": "file_upload", "file_upload": {"id": upload_id}, "name": name}]
     notes = [f"[요청 메모 확인] {item.strip()}" for item in memo_notes or [] if item.strip()]
+    answers = workspace.answer_file(work, home)  # 답변 원자료를 함께 받는 고객사만
+    if answers:
+        attached.append({"type": "file_upload", "file_upload": {"id": upload(notion, answers, answers.name, "text/csv")},
+                         "name": answers.name})
+        notes.append("답변 원자료 파일을 초안 칸에 함께 첨부했습니다. 고객사에 보내기 전에 다른 곳과 혼동한 답변이 없는지 훑어봐 주세요.")
     notes += [f"[내보내기 불가] {item}" for item in result.fails] + list(result.reviews) + workspace.override_notes(work)
     extra: dict[str, Any] = {}
     if columns(notion).get("담당자", {}).get("type") == "people":  # 비어 있을 때만 프로젝트 담당자를 적습니다.
@@ -280,7 +287,7 @@ def deliver(notion: Client, row: str, client: str, period: str,
         if people:
             extra["담당자"] = {"people": people}
     update(notion, row, **extra, **{
-        draft_column(notion): {"files": [{"type": "file_upload", "file_upload": {"id": upload_id}, "name": name}]},
+        draft_column(notion): {"files": attached},
         "고친 편집본": {"files": []},
         "상태": {"select": {"name": "내보내기 불가" if result.fails else "검수 대기"}},
         "검사 결과": {"select": {"name": VERDICT[result.status]}},
@@ -290,6 +297,7 @@ def deliver(notion: Client, row: str, client: str, period: str,
         "생성 시각": {"date": {"start": datetime.now(KST).isoformat(timespec="minutes")}},
     })
     return {"row": row, "status": result.status, "file": str(target), "size": target.stat().st_size,
+            **({"answers": str(answers)} if answers else {}),
             "fails": result.fails, "reviews": result.reviews}
 
 
