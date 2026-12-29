@@ -249,9 +249,20 @@ def test_t04_truncated_sources_are_not_counted_as_zero():
 
 def test_t04_summary_and_detail_disagreement_is_flagged():
     current = analysis("2026-11-30", cited=94)
+    for summary in ({"answers": 500, "cited": 94}, {"answers": 512, "cited": 90}, {"answers": 520, "cited": 99}):
+        current["summary"] = summary  # 답변 수가 다르거나 요약의 인용 수가 더 적으면 빠진 답변이 있을 수 있습니다.
+        counts, reason = sohamath.citation_counts(current)
+        assert counts is None and "다릅니다" in reason
+
+
+def test_t04_summary_that_adds_up_site_addresses_gives_way_to_answer_counts():
+    """사이트 주소가 둘이면 요약은 주소별 인용 답변 수를 더합니다(두 주소를 함께 인용한 답변이 두 번)."""
+    current = analysis("2026-11-30", cited=94)
     current["summary"] = {"answers": 512, "cited": 99}
-    counts, reason = sohamath.citation_counts(current)
-    assert counts is None and "다릅니다" in reason
+    assert sohamath.citation_counts(current) == ((94, 512), "")
+    result = sohamath.compute(None, current, period="2026-11", domain="shesmedi.co.kr")
+    row = next(r for r in tables.parse("metrics", result.data["metrics"]) if r[0] == "우리 사이트 인용률")
+    assert row[2] == "18.4" and not any("다릅니다" in note for note in result.warnings)
 
 
 def test_two_citation_rows_fail(full_work):
@@ -551,7 +562,7 @@ def test_soha_collector_holds_citation_rate_when_summary_disagrees():
     from monthlyreport import soha_source, sohamath
 
     fake = FakeSoha()
-    fake.summary_cited = {"2026-11-30": 3}
+    fake.summary_cited = {"2026-11-30": 1}  # 요약이 답변별 집계(2건)보다 적으면 빠뜨린 답변이 있을 수 있습니다.
     raw = soha_source.collect(fake, "2026-11", "shesmedi.co.kr")
     result = sohamath.compute(raw["previous"], raw["current"], period="2026-11", domain="shesmedi.co.kr")
     assert tables.CITATION_KPI not in result.data["metrics"]

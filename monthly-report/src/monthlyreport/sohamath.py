@@ -159,6 +159,7 @@ def citation_counts(analysis: dict[str, Any]) -> tuple[tuple[int, int] | None, s
     """인용 답변 수와 실제 답변 수. (분자, 분모) 또는 None 과 사유.
 
     우선순위: 전체 요약 → 답변별 출처. 분자·분모를 비율에서 역산하지 않습니다.
+    둘이 어긋나면 비우되, 답변 수가 같고 요약의 인용 수만 더 큰 경우에는 답변별 집계를 씁니다.
     """
     summary = analysis.get("summary") or {}
     detail = totals(_dedupe(analysis)) if analysis.get("prompts") else None
@@ -169,6 +170,10 @@ def citation_counts(analysis: dict[str, Any]) -> tuple[tuple[int, int] | None, s
             return (summary["cited"], summary["answers"]), ""
         return None, f"답변 {detail.undetermined}건의 출처를 판정할 수 없습니다(잘린 출처)."
     if has_summary and detail and detail.answered:
+        # 답변을 빠짐없이 읽었는데 요약의 인용 수만 더 크면, 요약이 사이트 주소별 인용 답변 수를 더한 값입니다
+        # (주소가 둘인 고객사는 두 주소를 함께 인용한 답변이 두 번 잡힙니다). 답변 단위로 센 값이 맞습니다.
+        if summary["answers"] == detail.answered and summary["cited"] > detail.cited:
+            return (detail.cited, detail.answered), ""
         if (summary["cited"], summary["answers"]) != (detail.cited, detail.answered):
             return None, (
                 f"전체 요약({summary['cited']}/{summary['answers']})과 답변별 집계"
