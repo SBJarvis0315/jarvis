@@ -34,7 +34,15 @@ def client_html(work: dict[str, Any]) -> str:
     if result.fails:
         raise ValueError("FAIL 상태의 작업 파일은 고객용으로 내보내지 않습니다:\n" + "\n".join(result.fails))
     bindings = model.build(work["data"])
-    bindings["embeddedImages"] = {name: work["assets"][name] for name in model.used_images(bindings)}
+    report = bindings["report"]
+    # 고객용에는 뺀 칸의 자료와, 성과·운영계획 양식에서 쓰지 않는 개선 계획을 아예 싣지 않습니다.
+    for key, field in (("ga", "analytics"), ("gsc", "search")):
+        if key in report["hidden"]:
+            report[field] = None
+    if report["brief"]:
+        report["plans"] = []
+        report["brief"]["notes"] = [item for item in report["brief"]["notes"] if all(item)]
+    bindings["embeddedImages"] = {name: work["assets"][name] for name in model.used_images(bindings) if name in work["assets"]}
     script = "\n".join(f"const {key} = {safe_json(bindings[key])};" for key in ORDER)
     html = _read("template.html").replace(
         MARKER, f'<script type="module">\n{script}\n{_read("renderer.js")}\n</script>'
@@ -84,6 +92,20 @@ def extract_work(html: str) -> dict[str, Any]:
     if not match:
         raise ValueError("편집본 HTML 이 아닙니다(작업 데이터가 없습니다).")
     return json.loads(match.group(1))["work"]
+
+
+def goals_of(html: str) -> list[list[str]]:
+    """리포트 HTML(초안 또는 고객용)에 실린 목표 표. 성과·운영계획 양식이 아니면 빈 목록입니다."""
+    if 'id="payload"' in html:
+        return tables.parse("goals", extract_work(html)["data"].get("goals", ""))
+    match = re.search(r"^const report = (\{.*\});\s*$", html, re.M)
+    if not match:
+        return []
+    try:
+        brief = json.loads(match.group(1)).get("brief") or {}
+    except json.JSONDecodeError:
+        return []
+    return [[str(cell) for cell in row] for row in brief.get("goals", []) if isinstance(row, list)]
 
 
 def load_work(path: Path) -> dict[str, Any]:

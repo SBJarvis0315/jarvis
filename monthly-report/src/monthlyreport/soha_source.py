@@ -232,13 +232,18 @@ def read_analysis(session: Session, run: dict[str, Any], prompt_ids: list[str], 
         answers = []
         for response in detail["responses"]:
             cited = response.get("citedOwnDomain")
+            named = sorted({str(item.get("name")) for item in response.get("mentionedBrands") or [] if item.get("name")})
+            domains = response.get("citationDomains")
             answers.append({
                 "channel": CHANNELS.get(response.get("aiModel"), str(response.get("aiModel"))),
                 "answered": True,
                 "mentioned": bool(response.get("isMentioned")),
                 "own_citations": None if cited is None else ([site["domain"]] if cited else []),
+                # 병원별 비교표에 씁니다: 이 답변에 이름이 나온 등록 브랜드와, 출처로 쓰인 도메인.
+                "brands": named,
+                "domains": None if domains is None else sorted({tables.bare_domain(str(item)) for item in domains if item}),
             })
-            for brand in {str(item.get("name")) for item in response.get("mentionedBrands") or []}:
+            for brand in named:
                 if brand in brands:
                     brands[brand][0] += 1
         first = detail["responses"][0]
@@ -253,10 +258,27 @@ def read_analysis(session: Session, run: dict[str, Any], prompt_ids: list[str], 
         "analysis_id": run["runId"], "date": day, "basis": str(run.get("basis") or ""),
         "site_id": site["id"], "domain": overview.get("siteDomain") or "",
         "filters": "전체 프롬프트", "summary": summary, "sov": stats.get("sov"), "rank": stats.get("rank"),
+        # 출처 순위(전체 출처 도메인 중 우리 도메인의 순위)
+        "stats": {name: stats.get(name) for name in ("geoRank", "uniqueSourceDomains") if isinstance(stats.get(name), int)},
         "competitors": [{"name": name, "visibility": round(count / answered * 100, 1), "count": count, "own": own}
                         for name, (count, own) in brands.items() if name] if answered else [],
         "prompts": prompts,
     }
+
+
+def brand_domains(session: Session) -> dict[str, list[str]]:
+    """Soha 에 등록된 브랜드(자사·비교 브랜드)마다 홈페이지 도메인. 읽지 못하면 빈 값입니다(병원별 인용 수만 빠집니다)."""
+    try:
+        listed = [*(session.tool("soha_get_site_settings").get("competitors") or []),
+                  *((session.tool("soha_list_competitors").get("counts") or {}).get("brands") or [])]
+    except SohaAccessError:
+        return {}
+    found: dict[str, list[str]] = {}
+    for item in listed:
+        name, host = str(item.get("name") or "").strip(), tables.bare_domain(str(item.get("domain") or ""))
+        if name and host and host not in found.setdefault(name, []):
+            found[name].append(host)
+    return found
 
 
 def collect(session: Session, period: str, domain: str = "",
@@ -285,6 +307,7 @@ def collect(session: Session, period: str, domain: str = "",
         "expected_domain": wanted,
         "current": read_analysis(session, current, ids, site),
         "previous": read_analysis(session, previous, ids, site) if previous else None,
+        "brand_domains": brand_domains(session),
     }
 
 
@@ -390,35 +413,40 @@ def mixups(user: str, password: str, raw: dict[str, Any], signals: dict[str, Any
 ANSWER_COLUMNS = {"분석 날짜", "분석 모델", "프롬프트 내용", "인용 여부", "언급 여부", "응답 텍스트", "인용 출처"}
 
 
-def export_answers(user: str, password: str, raw: dict[str, Any], folder: Path) -> str:
-    """당월 기준 분석의 답변 원자료(질문·AI별 답변 원문과 인용 출처)를 folder/soha-csv/<날짜>.csv 로 받습니다.
+def export_answers(user: str, password: str, raw: dict[str, Any], folder: Path, both: bool = False) -> str:
+    """기준 분석의 답변 원자료(질문·AI별 답변 원문과 인용 출처)를 folder/soha-csv/<날짜>.csv 로 받습니다.
 
-    돌려주는 값은 받지 못한 사유(받았으면 빈 글). 답변 원자료를 고객사에 함께 전달하는 고객사만 씁니다.
+    돌려주는 값은 받지 못한 사유(받았으면 빈 글). 당월 분석만 받고, both 면 전월 기준 분석도 함께 받습니다
+    (성과·운영계획 양식의 사실표가 두 회차를 답변 단위로 비교합니다).
     """
-    day = str(raw["current"]["date"])
+    runs = {str(item["date"]): item["analysis_id"]
+            for item in (raw.get("previous") if both else None, raw["current"]) if item}
     target = Path(folder) / "soha-csv"
     target.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, SOHA_ID=user, SOHA_PW=password, SITE=str(raw["current"]["site_id"]),
-               RUNS=json.dumps({day: raw["current"]["analysis_id"]}), OUT=str(target))
+               RUNS=json.dumps(runs), OUT=str(target))
     try:
         run = subprocess.run(["node", str(EXPORT_SCRIPT)], env=env, capture_output=True, text=True, timeout=600)
     except subprocess.TimeoutExpired:
         return "제한 시간 안에 내려받지 못했습니다."
     stop = next((line[5:].strip() for line in run.stdout.splitlines() if line.startswith("STOP ")), "")
-    path = target / f"{day}.csv"
-    if stop or run.returncode or not path.exists():
+    if stop or run.returncode:
         return stop or "내려받지 못했습니다."
-    with path.open(encoding="utf-8-sig", newline="") as handle:
-        rows = list(csv.DictReader(handle))
-    if not rows or not ANSWER_COLUMNS <= set(rows[0]) or any(row["분석 날짜"] != day for row in rows):
-        path.unlink()
-        return "소하 프롬프트 CSV 의 형식이나 날짜가 달라 쓰지 않았습니다."
+    for day in runs:
+        path = target / f"{day}.csv"
+        if not path.exists():
+            return f"{day} 분석의 답변을 내려받지 못했습니다."
+        with path.open(encoding="utf-8-sig", newline="") as handle:
+            rows = list(csv.DictReader(handle))
+        if not rows or not ANSWER_COLUMNS <= set(rows[0]) or any(row["분석 날짜"] != day for row in rows):
+            path.unlink()
+            return "소하 프롬프트 CSV 의 형식이나 날짜가 달라 쓰지 않았습니다."
     return ""
 
 
 def fetch(client: str, period: str, domain: str = "", folder: Path | None = None,
           current_day: date | None = None, previous_day: date | None = None,
-          signals: dict[str, Any] | None = None, answers: bool = False) -> dict[str, Any]:
+          signals: dict[str, Any] | None = None, answers: bool = False, both: bool = False) -> dict[str, Any]:
     """노션에서 계정 행을 찾아 로그인하고 두 달치를 읽어 옵니다. folder 를 주면 답변 화면 캡처도 함께 찍습니다.
 
     signals 는 고객사 설정(clients.json 의 mixups)이 있을 때만 줍니다. 혼입 의심 답변을 찾아 mixups 에 담습니다.
@@ -432,5 +460,5 @@ def fetch(client: str, period: str, domain: str = "", folder: Path | None = None
     if signals:
         raw["mixups"], raw["mixups_error"] = mixups(user, password, raw, signals)
     if answers and folder is not None:
-        raw["answers_error"] = export_answers(user, password, raw, folder)
+        raw["answers_error"] = export_answers(user, password, raw, folder, both)
     return raw

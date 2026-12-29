@@ -217,6 +217,35 @@ def owners(notion: Client, client: str) -> list[dict[str, str]]:
     return []
 
 
+def last_targets(notion: Client, client: str, period: str) -> list[list[str]]:
+    """지난달 리포트의 목표 표에서 '다음 달 목표' 칸을 읽어 [[지표, 목표], …] 로 돌려줍니다.
+
+    지난달 행의 '최종본'(고객용 HTML)이 먼저이고, 없으면 '초안'입니다. 읽을 것이 없으면 빈 목록입니다."""
+    year, month = (int(part) for part in period.split("-"))
+    before = f"{year - (month == 1)}-{12 if month == 1 else month - 1:02d}"
+    squash = lambda text: re.sub(r"\s+", "", text)  # noqa: E731
+    for row in notion.rows(DATA_SOURCE):
+        props = row["properties"]
+        if kind_of(props) == "quarter" or squash(plain(props.get("고객사"))) != squash(client):
+            continue
+        try:
+            if parse_period(plain(props.get("집계 월"))) != before:
+                continue
+        except ValueError:
+            continue
+        for column in ("최종본", draft_column(notion)):
+            files = [item for item in props.get(column, {}).get("files") or []
+                     if str(item.get("name", "")).lower().endswith((".html", ".htm"))]
+            for item in reversed(files):
+                response = requests.get(item[item["type"]]["url"], timeout=120)
+                response.raise_for_status()
+                goals = render.goals_of(response.content.decode("utf-8-sig"))
+                found = [[row[0], row[4]] for row in goals if len(row) > 4 and row[0] and row[4]]
+                if found:
+                    return found
+    return []
+
+
 def start(notion: Client, row: str) -> dict[str, Any]:
     """행을 '생성 중'으로 잡고, 올려 둔 고친 편집본이 있으면 작업 폴더에 되돌려 놓습니다."""
     page = notion.call("GET", f"/pages/{row}")

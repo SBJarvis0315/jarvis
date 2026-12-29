@@ -351,6 +351,54 @@ def _groups(custom: dict[str, Any], period: str, previous: dict[str, Any] | None
     return out
 
 
+def brand_table(previous: dict[str, Any] | None, current: dict[str, Any], domains: dict[str, list[str]],
+                first_group: list[str]) -> list[list[str]]:
+    """등록 브랜드마다 한 줄: [이름, 구분, 전월 언급 답변, 당월 언급 답변, 당월 언급률, 전월 인용 답변, 당월 인용 답변,
+    당월 언급 채널 수, 전월 노출 질문, 당월 노출 질문, 질문 수]. 세지 못한 칸은 비웁니다(0 과 다릅니다).
+
+    언급 답변 수는 이미 보정한 값(혼입 제외·등록 전 소급값)을 쓰고, 인용 답변은 그 브랜드 홈페이지가 출처로 쓰인 답변입니다.
+    """
+    def cited_by(answer: dict[str, Any], hosts: list[str]) -> bool:
+        return any(host == mine or host.endswith("." + mine) for host in answer.get("domains") or [] for mine in hosts)
+
+    def measure(analysis: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+        if not analysis:
+            return {}
+        pairs = [(prompt, answer) for prompt, answer in _dedupe(analysis) if answer.get("answered")]
+        readable = bool(pairs) and all(answer.get("domains") is not None for _, answer in pairs)
+        named = all("brands" in answer for _, answer in pairs)
+        out = {}
+        for brand in analysis.get("competitors") or []:
+            name, own, hosts = str(brand["name"]), bool(brand.get("own")), domains.get(str(brand["name"])) or []
+            said = [(prompt, answer) for prompt, answer in pairs
+                    if (answer.get("mentioned") if own else name in (answer.get("brands") or []))]
+            cited = [(prompt, answer) for prompt, answer in pairs
+                     if (bool(answer.get("own_citations")) if own else cited_by(answer, hosts))]
+            # 답변에서 센 언급 수가 보정한 언급 수와 다르면(등록 전 소급값) 채널 수와 노출 질문은 알 수 없습니다.
+            counted = named and isinstance(brand.get("count"), int) and len(said) == brand["count"]
+            known = own or (readable and bool(hosts))
+            out[name] = {
+                "own": own, "count": brand.get("count"), "answers": len(pairs),
+                "cited": len(cited) if known else None,
+                "channels": len({answer["channel"] for _, answer in said}) if counted else None,
+                "covered": len({prompt["id"] for prompt, _ in [*said, *cited]}) if counted and known else None,
+                "questions": len({prompt["id"] for prompt, _ in pairs}),
+            }
+        return out
+
+    now, before = measure(current), measure(previous)
+    rows = []
+    for name, item in sorted(now.items(), key=lambda pair: (-(pair[1]["count"] or 0), not pair[1]["own"], pair[0])):
+        if not isinstance(item["count"], int) or not item["answers"]:
+            continue
+        old = before.get(name) or {}
+        kind = "자사" if item["own"] else "기존" if name in first_group else "신규" if first_group else ""
+        cells = [name, kind, old.get("count"), item["count"], _fmt(rate(item["count"], item["answers"])),
+                 old.get("cited"), item["cited"], item["channels"], old.get("covered"), item["covered"], item["questions"]]
+        rows.append(["" if cell is None else str(cell) for cell in cells])
+    return rows
+
+
 def _fmt(value: float | None) -> str:
     if value is None:
         return ""
@@ -538,6 +586,15 @@ def compute(
     if groups and competitors:
         result.data["competitorGroups"] = tables.serialize([[name, "|".join(members)] for name, members, _, _ in groups])
         result.data["competitorNote"] = str((custom.get("competitor_groups") or {}).get("note") or "")
+    brands = brand_table(previous, current, (custom.get("_brand_domains") or {}),
+                         [str(member) for member in (setting.get("groups") or [{}])[0].get("members", [])] if grouped else [])
+    if any(row[6] for row in brands):  # 브랜드별 홈페이지 인용을 읽은 원본일 때만
+        result.data["brandTable"] = tables.serialize(brands)
+    stats = current.get("stats") or {}
+    if isinstance(stats.get("geoRank"), int):
+        old = (previous or {}).get("stats") or {}
+        result.data["sourceRank"] = tables.serialize([[old.get("geoRank", ""), stats["geoRank"],
+                                                       old.get("uniqueSourceDomains", ""), stats.get("uniqueSourceDomains", "")]])
     result.data["sohaSource"] = tables.serialize([[
         str(previous.get("date")) if previous else "", str(current.get("date")),
         str(current.get("site_id") or ""), _bare(str(current.get("domain") or "")),

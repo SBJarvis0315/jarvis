@@ -36,6 +36,9 @@ COLUMNS: dict[str, tuple[int, int]] = {
     "planning": (2, 4),
     "goals": (1, 5),
     "typeRates": (10, 10),
+    "brandTable": (11, 11),
+    "sourceRank": (4, 4),
+    "naverStats": (1, 1),
 }
 
 #: 끝 열이 비어도 되는 표 → 꼭 있어야 하는 앞쪽 열 수
@@ -43,10 +46,12 @@ REQUIRED: dict[str, int] = {"search": 3, "ga": 3, "gaChannels": 3, "prompts": 2,
 
 PROSE_FIELDS = ("achievement", "improvement", "next")
 NOTE_FIELDS = ("searchNote", "gaNote")
+#: 네이버 블로그 전체 통계(성과·운영계획 양식의 참고자료): 첫 줄은 요약 글, 그 아래는 한 줄에 캡처 파일 이름 하나
+NAVER_STATS_LIMIT = 3
 #: 고객용 HTML 에 절대 넣지 않는 내부 필드
 INTERNAL_FIELDS = ("searchSource", "gaSource", "sohaSource", "industry", "briefFacts")
 
-SOHA_FIELDS = ("metrics", "prompts", "channels", "categories", "competitors", "soha", "typeRates")
+SOHA_FIELDS = ("metrics", "prompts", "channels", "categories", "competitors", "soha", "typeRates", "brandTable", "sourceRank")
 #: 고객사가 정한 질문 유형(clients.json 의 question_types)에 없는 질문
 UNTYPED = "미분류"
 #: 유형별 표에서 채널을 합친 줄
@@ -59,6 +64,8 @@ CONTENT_TYPES = ("롱폼", "숏폼", "네이버")
 #: 익월 발행 예정에 적는 유형. 뒤의 둘은 플래너에 글 목록이 없어 건수와 안내 문구만 나옵니다.
 PLAN_KINDS = (*CONTENT_TYPES, "네이버 UGC", "뉴스레터")
 UNPLANNED_NOTE = "로드맵의 주력 분야와 아직 노출되지 않은 주제를 중심으로 구성해 발행할 예정입니다."
+#: 월별 로드맵을 두지 않는 고객사(clients.json 의 "roadmap": false)에 쓰는 문구
+NO_ROADMAP_NOTE = "아직 노출되지 않은 주제를 중심으로 구성해 발행할 예정입니다."
 #: 네이버 글은 월별 로드맵이 아니라 그달 롱폼 주제에 맞춰 키워드를 고릅니다.
 NAVER_UNPLANNED_NOTE = "롱폼 주제와 적합한 네이버용 키워드를 선별하여 순차적으로 발행하겠습니다."
 
@@ -81,6 +88,12 @@ BRIEF_SECTIONS = (
     ("work", "주요 작업 및 특이사항"),
     ("next", "{next}월 운영 방향과 제안"),
 )
+#: 참고자료에 접어 두는 보충 자료(본문의 근거가 되는 긴 목록 등)의 열쇠
+BRIEF_NOTES = "notes"
+#: 성과·운영계획 양식에서 고객사에 보이는 지표 이름(자료의 이름 → 화면의 이름)
+BRIEF_LABELS = {"우리 사이트 인용률": "홈페이지 인용률"}
+#: 목표 표의 결과 칸에 쓰는 말
+GOAL_STATES = ("달성", "근접", "미달", "신규")
 #: 작업 내역 기본 카드(제목, 설명). 줄이 하나도 없는 카드는 고객용에 나오지 않습니다.
 SETUP_CARDS = (
     ("발행 채널 결정",
@@ -127,7 +140,9 @@ def clean_text(value: object) -> str:
 def brief(text: str) -> dict[str, object]:
     """성과·운영계획 양식의 본문. 깨진 값은 빈 본문입니다(검사가 따로 알립니다).
 
-    {"summary": 글, "sections": {열쇠: [[소제목, 본문], …]}, "requests": 글(한 줄에 하나)}"""
+    {"summary": 글, "sections": {열쇠: [[소제목, 본문], …]}, "requests": 글(한 줄에 하나),
+     "goalsNote": 목표 표 위에 적는 평가 기준(글), "publishedNote": 발행 목록 위에 적는 안내(글)}
+    sections 의 "notes" 는 본문 장이 아니라 참고자료에 접어 두는 보충 자료([[제목, 본문], …])입니다."""
     import json
 
     try:
@@ -137,7 +152,7 @@ def brief(text: str) -> dict[str, object]:
     raw = raw if isinstance(raw, dict) else {}
     given = raw.get("sections") if isinstance(raw.get("sections"), dict) else raw
     sections = {}
-    for key, _ in BRIEF_SECTIONS:
+    for key in (*(name for name, _ in BRIEF_SECTIONS), BRIEF_NOTES):
         items = []
         for item in given.get(key) if isinstance(given.get(key), list) else []:
             if isinstance(item, (list, tuple)) and item:
@@ -145,7 +160,8 @@ def brief(text: str) -> dict[str, object]:
                 if title or body:
                     items.append([title, body])
         sections[key] = items
-    return {"summary": clean_text(raw.get("summary")), "sections": sections, "requests": clean_text(raw.get("requests"))}
+    return {"summary": clean_text(raw.get("summary")), "sections": sections, "requests": clean_text(raw.get("requests")),
+            "goalsNote": clean_text(raw.get("goalsNote")), "publishedNote": clean_text(raw.get("publishedNote"))}
 
 
 def merge_setup(provided: list[dict[str, object]]) -> list[dict[str, object]]:

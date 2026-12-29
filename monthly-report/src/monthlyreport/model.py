@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import re
+from datetime import date, timedelta
 from typing import Any
 
 from . import tables
@@ -157,6 +158,14 @@ def build(data: dict[str, str]) -> dict[str, Any]:
         # 성과·운영계획 양식일 때만: 요약, 본문 네 장, 목표 표, 요청사항
         "brief": _brief(data, month) if brief else None,
     }
+    if brief:
+        report["terms"] = brief_terms(report["terms"], data["client"], bool(rows["sourceRank"]))
+        checked = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", data.get("searchChecked", "").strip())
+        if report["search"] and checked:  # 며칠 뒤 다시 조회하면 값이 조금 달라지므로 조회일을 함께 적습니다.
+            before = (date(year, month, 1) - timedelta(days=1))
+            last = (date(year + (month == 12), month % 12 + 1, 1) - timedelta(days=1)).day
+            report["search"]["note"] = (f"{report['search']['note']} {before.month}월 1~{before.day}일과 {month}월 1~{last}일을 비교했고, "
+                                        f"{int(checked[2])}월 {int(checked[3])}일에 조회한 값입니다.").strip()
 
     published: dict[str, list[list[Any]]] = {"long": [], "short": [], "naver": []}
     for row in rows["published"]:
@@ -172,12 +181,47 @@ def build(data: dict[str, str]) -> dict[str, Any]:
 def _brief(data: dict[str, str], month: int) -> dict[str, Any]:
     body = tables.brief(data.get("brief", ""))
     following = 1 if month == 12 else month + 1
+    dates = (tables.parse("sohaSource", data.get("sohaSource", "")) or [["", ""]])[0]
+    groups = tables.parse("competitorGroups", data.get("competitorGroups", ""))
+    brands = tables.parse("brandTable", data.get("brandTable", ""))
+    # 병원별 비교표는 가장 큰 비교 그룹(없으면 등록 브랜드 전체)을 보여 줍니다.
+    widest = max(groups, key=lambda row: len(row[1].split("|")), default=None)
+    members = widest[1].split("|") if widest else [row[0] for row in brands]
+    stats = tables.parse("naverStats", data.get("naverStats", ""))
     return {
         "summary": body["summary"],
         "sections": [[key, title.format(next=following), body["sections"][key]] for key, title in tables.BRIEF_SECTIONS],
         "requests": body["requests"],
         "goals": [[*row, "", "", "", "", ""][:5] for row in tables.parse("goals", data.get("goals", ""))],
+        "goalsNote": body["goalsNote"], "publishedNote": body["publishedNote"],
+        "notes": body["sections"][tables.BRIEF_NOTES],
+        # Soha AI 측정일(전월 기준, 당월 기준). 캡처와 비교표의 안내 문구에 씁니다.
+        "measured": [dates[0] if dates else "", dates[1] if len(dates) > 1 else ""],
+        # [이름, 구분, 전월 언급 답변, 당월 언급 답변, 당월 언급률, 전월 인용 답변, 당월 인용 답변, 당월 언급 채널 수]
+        "brands": {"title": f"{widest[0]} {len(members)}곳 비교" if widest else "병원별 비교",
+                   "rows": [row[:8] for row in brands if row[0] in members]} if brands else None,
+        "labels": dict(tables.BRIEF_LABELS),
+        # 네이버 블로그 전체 통계: 요약 글과 캡처(기획 매니저가 초안에서 넣습니다)
+        "naver": {"summary": stats[0][0] if stats else "", "images": [row[0] for row in stats[1:1 + tables.NAVER_STATS_LIMIT]]},
     }
+
+
+def brief_terms(base: dict[str, Any], client: str, ranked: bool) -> dict[str, Any]:
+    """성과·운영계획 양식의 지표 설명. 고객사가 써 온 이름(SoV, Visibility Score, GEO 출처 순위)을 함께 적습니다."""
+    name = terms(client)["name"]
+    notes = {
+        "브랜드 점유율": f"브랜드 점유율(SoV)은 그룹 안의 전체 {name} 언급 수 중 {client.strip()}의 비율입니다. "
+                    f"실제 시장 점유율이나 {'환자' if name == '병원명' else '고객'} 유입과는 다릅니다.",
+        "브랜드 언급률": f"전체 AI 답변 중 {name}이 나온 답변의 비율입니다(Visibility Score). "
+                    "이 중 첫 번째로 언급된 답변의 비율이 1순위 언급 비율입니다.",
+        "우리 사이트 인용률": "전체 AI 답변 중 홈페이지를 출처로 인용한 답변의 비율입니다. "
+                       "같은 답변에서 여러 주소를 인용해도 응답 수는 1건입니다.",
+    }
+    definitions = [[title, notes.get(title, text)] for title, text in base["definitions"]]
+    if ranked:
+        definitions.append(["GEO 출처 순위", "AI 답변에 인용된 주소 수를 기준으로 도메인별 순위를 봅니다. "
+                                         "하나의 답변에서 여러 주소가 인용될 수 있어 홈페이지 인용 응답 수 순위와 다릅니다."])
+    return {**base, "definitions": definitions}
 
 
 def upcoming(titles: list[list[str]], plan: list[list[str]]) -> list[list[Any]]:
@@ -201,5 +245,6 @@ def _trim(value: float | None) -> str:
 def used_images(bindings: dict[str, Any]) -> list[str]:
     """실제 화면에 쓰는 이미지 파일명. 고객용 HTML 에는 이것만 넣습니다."""
     names = [item["image"] for key in ("sohaEvidence", "webEvidence") for item in bindings["report"][key]]
+    names += ((bindings["report"].get("brief") or {}).get("naver") or {}).get("images", [])
     names += [row[3] for key in ("long", "short", "naver") for row in bindings["publishedPosts"][key] if row[3]]
     return list(dict.fromkeys(names))

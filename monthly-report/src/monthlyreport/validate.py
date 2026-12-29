@@ -403,10 +403,11 @@ def _check_brief(data: dict[str, str], result: Result, known: list[float]) -> No
         return
     body = tables.brief(text)
     titles = dict(tables.BRIEF_SECTIONS)
-    parts = [("요약", str(body["summary"])), ("확인·요청사항", str(body["requests"]))]
+    parts = [("요약", str(body["summary"])), ("확인·요청사항", str(body["requests"])),
+             ("목표 표의 평가 기준", str(body["goalsNote"])), ("발행 목록 안내", str(body["publishedNote"]))]
     for key, items in body["sections"].items():  # type: ignore[union-attr]
-        label = titles[key].replace("{next}월 ", "다음 달 ")
-        if not items:
+        label = "보충 자료" if key == tables.BRIEF_NOTES else titles[key].replace("{next}월 ", "다음 달 ")
+        if not items and key != tables.BRIEF_NOTES:
             result.reviews.append(f"‘{label}’ 장이 비어 있어 고객용에는 나오지 않습니다.")
         for index, (head, content) in enumerate(items, 1):
             if not head or not content:
@@ -419,6 +420,11 @@ def _check_brief(data: dict[str, str], result: Result, known: list[float]) -> No
         result.reviews.append("목표 표가 비어 있습니다.")
     elif not any(len(row) > 4 and row[4] for row in goals):
         result.reviews.append("다음 달 목표가 한 줄도 없습니다.")
+    for row in goals:
+        if len(row) > 3 and row[3] and row[3] not in tables.GOAL_STATES:
+            result.reviews.append(f"목표 표 ‘{row[0]}’의 결과 칸은 {'·'.join(tables.GOAL_STATES)} 중 하나로 적습니다: {row[3]}")
+        elif len(row) > 3 and row[3] == "근접" and ("%p" in row[1] or "위" in row[1]):
+            result.reviews.append(f"목표 표 ‘{row[0]}’: 순위와 격차에는 ‘근접’을 쓰지 않습니다(달성 또는 미달).")
     parts.append(("목표 표", "\n".join(" ".join(row) for row in goals)))
     for label, content in parts:
         words = internal_words(content)

@@ -13,7 +13,7 @@ from __future__ import annotations
 import base64
 import json
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +36,24 @@ def profile(client: str) -> dict[str, str]:
         if re.sub(r"\s+", "", name) == squashed:
             return value
     return {}
+
+
+def brief_settings(client: str, period: str) -> dict[str, Any] | None:
+    """이 달에 성과·운영계획 양식을 쓰는 고객사면 그 설정(clients.json 의 "brief"), 아니면 None."""
+    settings = profile(client).get("brief")
+    if not isinstance(settings, dict) or period < str(settings.get("from", "9999-99")):
+        return None
+    return settings
+
+
+def _brand_domains(found: dict[str, list[str]], settings: dict[str, Any]) -> dict[str, list[str]]:
+    """Soha 에 등록된 브랜드별 도메인에, 설정(brand_domains)에 적어 둔 그 브랜드의 다른 도메인을 더합니다."""
+    merged = {name: list(hosts) for name, hosts in found.items()}
+    for name, hosts in (settings.get("brand_domains") or {}).items():
+        for host in hosts:
+            if tables.bare_domain(host) not in merged.setdefault(name, []):
+                merged[name].append(tables.bare_domain(host))
+    return merged
 
 
 def domain_of(client: str, period: str) -> str:
@@ -198,7 +216,8 @@ def convert(kind: str, raw: dict[str, Any], client: str, period: str, base: Path
             raise ValueError("이 고객사의 공식 도메인을 알 수 없습니다. 소하 원본에 expected_domain 을 적어 주세요.")
         try:
             result = sohamath.compute(raw.get("previous"), raw["current"], period=period, domain=domain,
-                                      site_id=settings.get("soha_site_id", ""), custom=settings)
+                                      site_id=settings.get("soha_site_id", ""),
+                                      custom={**settings, "_brand_domains": _brand_domains(raw.get("brand_domains") or {}, settings)})
             data, warnings = result.data, result.warnings
             warnings += _mixup_notes(raw, settings)
         except sohamath.SohaError as exc:
@@ -255,6 +274,10 @@ def assemble(client: str, period: str) -> tuple[dict[str, Any], Path]:
         found.append(name)
         if name == "notion":
             data["client"] = source["client"]  # 프로젝트에 등록된 공식 명칭
+        if name == "google" and source["data"].get("search") and source.get("collected_at"):
+            # 검색 수치는 조회한 날에 따라 조금 달라져, 조회일(한국 시간)을 표 아래에 적습니다.
+            stamp = datetime.fromisoformat(source["collected_at"]).astimezone(timezone(timedelta(hours=9)))
+            data["searchChecked"] = stamp.date().isoformat()
         data.update({key: value for key, value in source["data"].items() if key not in ("client", "period")})
         assets.update(source["assets"])
         warnings += source["warnings"]
@@ -264,8 +287,14 @@ def assemble(client: str, period: str) -> tuple[dict[str, Any], Path]:
     setup = data.get("mode") == tables.SETUP
     brief = data.get("mode") == tables.BRIEF
     if not brief:
-        for name in ("brief", "goals", "briefFacts"):
+        for name in ("brief", "goals", "briefFacts", "searchChecked"):
             data.pop(name, None)
+    preset = brief_settings(client, period) if brief else None
+    if not brief and not setup and brief_settings(client, period) is not None:
+        warnings.append("양식: 성과·운영계획 양식을 쓰는 고객사인데 본문(brief)이 아직 없어 정규 양식으로 만들었습니다. "
+                        "brief-facts 로 사실표를 만들고 본문을 써서 다시 생성해 주세요.")
+    if preset and preset.get("hidden"):  # 이 고객사가 기본으로 빼는 칸. 사람이 초안에서 다시 넣고 뺀 뒤에는 그 결정이 남습니다.
+        data["hiddenBoxes"] = tables.serialize([[str(key), str(label)] for key, label in preset["hidden"]])
     if setup:  # 작업 내역: 기본 카드 위에 문안 단계가 써 온 카드를 얹습니다.
         data["setupWork"] = json.dumps(tables.merge_setup(tables.setup_cards(data.get("setupWork", ""))), ensure_ascii=False)
     else:
@@ -287,9 +316,14 @@ def assemble(client: str, period: str) -> tuple[dict[str, Any], Path]:
             changed = tables.brief(before) != tables.brief(original) if name == "brief" else before != original
             if changed and name not in forced:
                 data[name] = before
-        for name in ("remarks", "hiddenBoxes"):  # 특이사항과 뺀 칸은 사람만 정합니다. 다시 생성해도 그대로 둡니다.
+        for name in ("remarks", "hiddenBoxes", "naverStats"):  # 특이사항·뺀 칸·네이버 통계는 사람만 정합니다. 다시 생성해도 그대로 둡니다.
             if old.get("data", {}).get(name):
                 data[name] = old["data"][name]
+        if preset and "hiddenBoxes" in old.get("data", {}):  # 기본으로 빼는 칸을 사람이 다시 넣었으면 그대로 둡니다.
+            data["hiddenBoxes"] = old["data"]["hiddenBoxes"]
+        for cells in tables.parse("naverStats", data.get("naverStats", ""))[1:]:
+            if cells and cells[0] in old.get("assets", {}):
+                assets[cells[0]] = old["assets"][cells[0]]
         if old.get("manualWeb"):  # 사람이 넣고 뺀 AI 웹 답변 캡처 목록은 다시 수집해도 그대로 둡니다.
             data["web"] = old.get("data", {}).get("web", "")
             for cells in tables.parse("web", data["web"]):
