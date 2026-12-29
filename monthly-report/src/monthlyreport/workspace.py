@@ -84,6 +84,48 @@ def _evidence(items: list[dict[str, Any]], base: Path) -> tuple[str, dict[str, s
     return tables.serialize(rows, trim_tail=False), assets
 
 
+ANSWER_HEAD = ("분석 날짜", "질문 유형", "질문", "AI", "자사 콘텐츠 인용", "브랜드명 언급", "언급 순위", "답변 원문", "인용 출처", "출처 수")
+
+
+def answer_file(work: dict[str, Any], home: Path) -> Path | None:
+    """고객사에 함께 보내는 답변 원자료(CSV). 설정(answer_file)이 있고 당월 기준 분석의 내보내기를 받아 둔 경우에만 만듭니다.
+
+    Soha AI 내보내기에서 고객이 볼 열만 남기고, 질문 유형은 고객사가 정한 분류가 있으면 그 이름으로 적습니다.
+    """
+    import csv
+
+    data = work["data"]
+    settings = profile(data["client"])
+    source = str(data.get("sohaSource", "")).split("\t")
+    day = source[1] if len(source) > 1 else ""
+    path = home / "soha-csv" / f"{day}.csv"
+    if not settings.get("answer_file") or not day or not path.exists():
+        return None
+    typed = settings.get("question_types") or {}
+    typed = typed if typed.get("types") and data["period"] >= str(typed.get("from") or "") else {}
+    kinds = {"".join(text.split()): kind for kind, texts in (typed.get("types") or {}).items() for text in texts}
+    order = {kind: index for index, kind in enumerate(typed.get("types") or {})}
+    with path.open(encoding="utf-8-sig", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    mark = lambda value: "O" if str(value).strip().lower() == "true" else "X"  # noqa: E731
+    out = []
+    for row in rows:
+        question = row.get("프롬프트 내용", "")
+        kind = kinds.get("".join(question.split()), tables.UNTYPED) if typed else row.get("카테고리", "")
+        out.append([row.get("분석 날짜", ""), kind, question, row.get("분석 모델", ""), mark(row.get("인용 여부")),
+                    mark(row.get("언급 여부")), row.get("언급 순위", ""), row.get("응답 텍스트", ""),
+                    "\n".join(part.strip() for part in (row.get("인용 출처") or "").split(" | ") if part.strip()),
+                    row.get("출처 수", "")])
+    channels = {name: index for index, name in enumerate(sohamath.CHANNEL_ORDER)}
+    out.sort(key=lambda item: (order.get(item[1], len(order)), item[2], channels.get(item[3], len(channels))))
+    target = home / (tables.output_name(data["client"], data["period"]).replace(" 리포트", "") + " 답변 원자료.csv")
+    with target.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(ANSWER_HEAD)
+        writer.writerows(out)
+    return target
+
+
 def _plain_link(url: str) -> str:
     """AI 서비스가 인용 주소 뒤에 붙인 유입 표시(utm_source=chatgpt.com 등)를 뗀 글 주소."""
     from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -164,6 +206,9 @@ def convert(kind: str, raw: dict[str, Any], client: str, period: str, base: Path
         if raw.get("evidence") and data:
             data["soha"], assets = _evidence(raw["evidence"], base)
         warnings += [str(note) for note in raw.get("evidence_warnings") or []]
+        if settings.get("answer_file") and raw.get("answers_error"):
+            warnings.append(f"답변 원자료: {raw['answers_error']} 고객사에 함께 보낼 원자료 파일을 만들지 못했으니 "
+                            "'다시 생성'하거나 Soha AI 에서 직접 내려받아 주세요.")
     elif kind == "web":
         data["web"], assets = _evidence(raw.get("evidence", []), base)
     elif kind == "google":

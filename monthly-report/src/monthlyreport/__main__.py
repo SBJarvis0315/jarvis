@@ -196,7 +196,8 @@ def main(argv: list[str] | None = None) -> int:
                 folder = workspace.folder(args.client, args.period)
                 days = [tables.parse_day(text, args.period) if text else None for text in (args.current, args.previous)]
                 signals = workspace.profile(args.client).get("mixups")  # 혼입 확인이 필요한 고객사만
-                raw = soha_source.fetch(args.client, args.period, domain, folder, *days, signals=signals)
+                raw = soha_source.fetch(args.client, args.period, domain, folder, *days, signals=signals,
+                                        answers=bool(workspace.profile(args.client).get("answer_file")))
             except (soha_source.SohaAccessError, notion_source_error()) as exc:
                 # 읽지 못한 이유를 소스로 남겨 편집본의 '확인이 필요한 항목'에 나오게 합니다.
                 path = workspace.save_source(args.client, args.period, "soha", {"warnings": [f"Soha: {exc}"]})
@@ -303,7 +304,9 @@ def main(argv: list[str] | None = None) -> int:
             (folder / "work.json").write_text(json.dumps(work, ensure_ascii=False), encoding="utf-8")
             studio = folder / f"{name} (초안).html"
             studio.write_text(render.studio_html(work), encoding="utf-8")
-            return _report(result, {"studio": str(studio), "work": str(folder / "work.json")})
+            answers = workspace.answer_file(work, folder)
+            return _report(result, {"studio": str(studio), "work": str(folder / "work.json"),
+                                    **({"answers": str(answers)} if answers else {})})
 
         work = render.load_work(args.file)
         result = validate.validate(work)

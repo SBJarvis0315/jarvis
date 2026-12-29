@@ -1120,3 +1120,46 @@ def test_tracking_marks_added_by_ai_services_are_dropped_from_cited_links():
     assert workspace._plain_link("https://a.kr/post?id=3&utm_source=chatgpt.com&UTM_medium=x") == "https://a.kr/post?id=3"
     assert workspace._plain_link("https://a.kr/글/?p=12") == "https://a.kr/글/?p=12"
     assert workspace._plain_link("") == ""
+
+
+# ── 답변 원자료 파일 ───────────────────────────────────────────────
+def test_answer_file_is_made_only_for_configured_clients_and_uses_their_types(tmp_path, monkeypatch):
+    import csv
+
+    settings = {"법무법인 가나": {"answer_file": True, "question_types": {"types": {"정보형": ["질문 둘"], "추천형": ["질문  하나"]}}}}
+    monkeypatch.setattr(workspace, "profiles", lambda: settings)
+    home = tmp_path
+    (home / "soha-csv").mkdir()
+    head = ["분석 날짜", "프롬프트 ID", "프롬프트 내용", "카테고리", "분석 모델", "인용 여부", "언급 여부", "인용 및 언급 여부",
+            "언급 순위", "응답 텍스트", "인용 출처", "출처 수", "마지막 분석 시각"]
+    with (home / "soha-csv" / "2026-12-31.csv").open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(head)
+        writer.writerow(["2026-12-31", "id-1", "질문 하나", "추천", "Gemini", "true", "false", "false", "", "답변, 쉼표와\n줄바꿈", "https://a.kr/1 | https://b.kr/2", "2", "x"])
+        writer.writerow(["2026-12-31", "id-1", "질문 하나", "추천", "ChatGPT", "false", "true", "false", "1", "답변", "", "0", "x"])
+        writer.writerow(["2026-12-31", "id-2", "질문 둘", "개념", "Gemini", "false", "false", "false", "", "답변", "", "0", "x"])
+        writer.writerow(["2026-12-31", "id-3", "새 질문", "개념", "Gemini", "false", "false", "false", "", "답변", "", "0", "x"])
+    work = {"data": {"client": "법무법인 가나", "period": "2026-12", "sohaSource": "2026-11-30\t2026-12-31\tsite\tgana.kr\t\t"}}
+    path = workspace.answer_file(work, home)
+    assert path.name == "26.12 법무법인 가나 답변 원자료.csv"
+    with path.open(encoding="utf-8-sig", newline="") as handle:
+        rows = list(csv.reader(handle))
+    assert tuple(rows[0]) == workspace.ANSWER_HEAD and "프롬프트 ID" not in rows[0]
+    assert [(row[1], row[2], row[3]) for row in rows[1:]] == [
+        ("정보형", "질문 둘", "Gemini"), ("추천형", "질문 하나", "ChatGPT"), ("추천형", "질문 하나", "Gemini"), (tables.UNTYPED, "새 질문", "Gemini")]
+    assert rows[3][4:9] == ["O", "X", "", "답변, 쉼표와\n줄바꿈", "https://a.kr/1\nhttps://b.kr/2"]
+
+    settings["법무법인 가나"].pop("answer_file")
+    assert workspace.answer_file(work, home) is None  # 설정이 없는 고객사는 만들지 않습니다
+    settings["법무법인 가나"]["answer_file"] = True
+    work["data"]["sohaSource"] = "2026-11-30\t2026-12-30\tsite\tgana.kr\t\t"
+    assert workspace.answer_file(work, home) is None  # 기준 분석의 내보내기가 없으면 만들지 않습니다
+
+
+def test_missing_answer_export_is_left_for_review_only_when_the_client_wants_the_file(monkeypatch):
+    raw = {"expected_domain": "shesmedi.co.kr", "previous": None, "current": analysis("2026-11-30", cited=94),
+           "answers_error": "내려받지 못했습니다."}
+    monkeypatch.setattr(workspace, "profiles", lambda: {})
+    assert not any("답변 원자료" in note for note in workspace.convert("soha", raw, "쉬즈메디병원", "2026-11")["warnings"])
+    monkeypatch.setattr(workspace, "profiles", lambda: {"쉬즈메디병원": {"answer_file": True}})
+    assert any("답변 원자료" in note for note in workspace.convert("soha", raw, "쉬즈메디병원", "2026-11")["warnings"])

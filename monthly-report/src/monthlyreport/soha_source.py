@@ -387,9 +387,38 @@ def mixups(user: str, password: str, raw: dict[str, Any], signals: dict[str, Any
     return found, ""
 
 
+ANSWER_COLUMNS = {"분석 날짜", "분석 모델", "프롬프트 내용", "인용 여부", "언급 여부", "응답 텍스트", "인용 출처"}
+
+
+def export_answers(user: str, password: str, raw: dict[str, Any], folder: Path) -> str:
+    """당월 기준 분석의 답변 원자료(질문·AI별 답변 원문과 인용 출처)를 folder/soha-csv/<날짜>.csv 로 받습니다.
+
+    돌려주는 값은 받지 못한 사유(받았으면 빈 글). 답변 원자료를 고객사에 함께 전달하는 고객사만 씁니다.
+    """
+    day = str(raw["current"]["date"])
+    target = Path(folder) / "soha-csv"
+    target.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ, SOHA_ID=user, SOHA_PW=password, SITE=str(raw["current"]["site_id"]),
+               RUNS=json.dumps({day: raw["current"]["analysis_id"]}), OUT=str(target))
+    try:
+        run = subprocess.run(["node", str(EXPORT_SCRIPT)], env=env, capture_output=True, text=True, timeout=600)
+    except subprocess.TimeoutExpired:
+        return "제한 시간 안에 내려받지 못했습니다."
+    stop = next((line[5:].strip() for line in run.stdout.splitlines() if line.startswith("STOP ")), "")
+    path = target / f"{day}.csv"
+    if stop or run.returncode or not path.exists():
+        return stop or "내려받지 못했습니다."
+    with path.open(encoding="utf-8-sig", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    if not rows or not ANSWER_COLUMNS <= set(rows[0]) or any(row["분석 날짜"] != day for row in rows):
+        path.unlink()
+        return "소하 프롬프트 CSV 의 형식이나 날짜가 달라 쓰지 않았습니다."
+    return ""
+
+
 def fetch(client: str, period: str, domain: str = "", folder: Path | None = None,
           current_day: date | None = None, previous_day: date | None = None,
-          signals: dict[str, Any] | None = None) -> dict[str, Any]:
+          signals: dict[str, Any] | None = None, answers: bool = False) -> dict[str, Any]:
     """노션에서 계정 행을 찾아 로그인하고 두 달치를 읽어 옵니다. folder 를 주면 답변 화면 캡처도 함께 찍습니다.
 
     signals 는 고객사 설정(clients.json 의 mixups)이 있을 때만 줍니다. 혼입 의심 답변을 찾아 mixups 에 담습니다.
@@ -402,4 +431,6 @@ def fetch(client: str, period: str, domain: str = "", folder: Path | None = None
         raw["evidence"], raw["evidence_warnings"] = capture(user, password, raw, folder)
     if signals:
         raw["mixups"], raw["mixups_error"] = mixups(user, password, raw, signals)
+    if answers and folder is not None:
+        raw["answers_error"] = export_answers(user, password, raw, folder)
     return raw
