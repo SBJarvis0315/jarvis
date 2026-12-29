@@ -242,6 +242,72 @@ def _adjust(analysis: dict[str, Any], custom: dict[str, Any], notes: list[str], 
     return analysis
 
 
+#: 유형별 표에서 채널을 늘어놓는 순서
+CHANNEL_ORDER = ("ChatGPT", "Claude", "Perplexity", "Gemini", "Google AI Overview", "Google AI Mode", "Naver AI 브리핑", "Naver AI 탭",
+                 "네이버 AI 브리핑", "네이버 AI 탭")
+
+
+def _retype(analysis: dict[str, Any], setting: dict[str, Any]) -> list[str]:
+    """고객사가 정한 질문 유형으로 바꿉니다(_adjust 가 만든 사본에만). 돌려주는 값은 유형이 정해지지 않은 질문들."""
+    known = {_squash(text): str(kind) for kind, texts in (setting.get("types") or {}).items() for text in texts}
+    missing = []
+    for prompt in analysis.get("prompts", []):
+        kind = known.get(_squash(str(prompt.get("text", ""))))
+        if kind is None:
+            missing.append(str(prompt.get("text", "")))
+        prompt["category"] = kind or tables.UNTYPED
+    return missing
+
+
+def _squash(text: str) -> str:
+    return "".join(text.split())
+
+
+def type_rates(previous: list[tuple[dict[str, Any], dict[str, Any]]], current: list[tuple[dict[str, Any], dict[str, Any]]],
+               order: list[str]) -> list[list[str]]:
+    """유형·채널별 인용률과 언급률. 한 줄: 유형, 채널, 질문 수, 답변 수, 인용 수, 인용률, 전월 인용률, 언급 수, 언급률, 전월 언급률.
+
+    채널 "전체"는 그 유형의 모든 채널을 합친 줄입니다. 출처를 판정할 수 없는 답변이 섞인 칸은 인용 쪽을 비웁니다.
+    """
+    def count(pairs: list[tuple[dict[str, Any], dict[str, Any]]]) -> dict[tuple[str, str], dict[str, Any]]:
+        cells: dict[tuple[str, str], dict[str, Any]] = {}
+        for prompt, answer in pairs:
+            if not answer.get("answered"):
+                continue
+            for channel in (tables.ALL_CHANNELS, str(answer.get("channel"))):
+                cell = cells.setdefault((str(prompt.get("category")), channel),
+                                        {"questions": set(), "answers": 0, "cited": 0, "mentioned": 0, "unknown": False})
+                cell["questions"].add(str(prompt["id"]))
+                cell["answers"] += 1
+                cell["mentioned"] += bool(answer.get("mentioned"))
+                if answer.get("own_citations") is None:
+                    cell["unknown"] = True
+                else:
+                    cell["cited"] += bool(answer["own_citations"])
+        return cells
+
+    now, before = count(current), count(previous)
+    kinds = [kind for kind in order if any(key[0] == kind for key in now)]
+    kinds += sorted({key[0] for key in now} - set(kinds))
+    seen = dict.fromkeys(str(answer.get("channel")) for _, answer in current if answer.get("answered"))
+    channels = [tables.ALL_CHANNELS, *[name for name in CHANNEL_ORDER if name in seen], *[name for name in seen if name not in CHANNEL_ORDER]]
+    rows = []
+    for kind in kinds:
+        for channel in channels:
+            cell, old = now.get((kind, channel)), before.get((kind, channel))
+            if not cell:
+                continue
+            cited = None if cell["unknown"] else cell["cited"]
+            rows.append([
+                kind, channel, str(len(cell["questions"])), str(cell["answers"]),
+                "" if cited is None else str(cited), "" if cited is None else _fmt(rate(cited, cell["answers"])),
+                _fmt(rate(old["cited"], old["answers"])) if old and not old["unknown"] else "",
+                str(cell["mentioned"]), _fmt(rate(cell["mentioned"], cell["answers"])),
+                _fmt(rate(old["mentioned"], old["answers"])) if old else "",
+            ])
+    return rows
+
+
 def _group(analysis: dict[str, Any] | None, members: list[str]) -> tuple[int, int, int] | None:
     """한 분석에서 그룹의 (우리 언급 수, 그룹 언급 수 합, 우리 순위). 셀 수 없으면 None."""
     if not analysis:
@@ -322,6 +388,17 @@ def compute(
     grouped = bool(setting.get("groups")) and period >= str(setting.get("from") or "")
     current = _adjust(current, custom, result.warnings, grouped)
     previous = _adjust(previous, custom, result.warnings, grouped) if previous else None
+    # 질문 유형을 고객사가 정한 분류로 봅니다(Soha AI 의 카테고리 대신).
+    typed = custom.get("question_types") or {}
+    typed = typed if typed.get("types") and period >= str(typed.get("from") or "") else {}
+    if typed:
+        missing = _retype(current, typed)
+        if previous:
+            _retype(previous, typed)
+        if missing:
+            result.warnings.append(
+                f"Soha AI 질문 유형: 질문 {len(missing)}개가 아직 분류되지 않아 ‘{tables.UNTYPED}’로 넣었습니다"
+                f"(‘{missing[0]}’{' 외' if len(missing) > 1 else ''}). 유형을 정해 설정(clients.json)에 추가해 주세요.")
 
     cur_pairs = _dedupe(current)
     prev_pairs = _dedupe(previous) if previous else []
@@ -429,6 +506,9 @@ def compute(
                 continue  # 두 시점이 모두 있어야 비교 그래프에 넣습니다.
             rows.append([name, _fmt(before), _fmt(rate(*counts))])
         result.data[field_name] = tables.serialize(rows)
+
+    if typed:
+        result.data["typeRates"] = tables.serialize(type_rates(prev_pairs, cur_pairs, list(typed["types"])))
 
     competitors = []
     prev_comp = {c["name"]: c.get("visibility") for c in (previous or {}).get("competitors", [])}

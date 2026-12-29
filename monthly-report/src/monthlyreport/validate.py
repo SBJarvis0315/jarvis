@@ -156,7 +156,7 @@ def known_numbers(data: dict[str, str]) -> list[float]:
         known.update(found)
         return found
 
-    for name in ("metrics", "channels", "categories", "competitors", "search", "ga", "gaChannels"):
+    for name in ("metrics", "channels", "categories", "competitors", "search", "ga", "gaChannels", "typeRates"):
         for row in tables.parse(name, data.get(name, "")):
             for cell in row[1:]:
                 add(cell)

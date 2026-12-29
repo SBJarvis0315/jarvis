@@ -29,6 +29,7 @@ if (hiddenBoxes.size) {
   report.aiMetrics = report.aiMetrics.filter(([title]) => !gone('metric:' + title));
   if (gone('new-questions')) report.newQuestions = [];
   if (gone('comparison')) { report.channels = []; report.categories = []; }
+  if (gone('type-rates')) report.typeRates = [];
   if (gone('competitors')) report.competitors = [];
   if (gone('soha-evidence')) report.sohaEvidence = [];
   if (gone('web-evidence')) report.webEvidence = [];
@@ -136,6 +137,18 @@ const competitorCharts = competitorGroups.length
 render('competitors', `<h3>${escape(terms.competitorsTitle)}</h3>${competitorGroups.length && report.competitorNote ? `<p class="note">${escape(report.competitorNote)}</p>` : ''}<div class="legend">${$('legend').innerHTML}</div>${competitorCharts}`);
 render('definitions', `<dl>${terms.definitions.filter(([name]) => report.aiMetrics.some(([title]) => title === name || title.startsWith(name + ' · '))).map(([name, text]) => `<dt>${escape(name)}</dt><dd>${escape(text)}</dd>`).join('')}</dl>`);
 put('comparison-note', terms.comparisonNote);
+// ── 질문 유형을 따로 정한 고객사: 유형 × AI별 인용률과 언급률
+if ((report.typeRates ?? []).length) {
+  const one = value => Number(value).toFixed(1);
+  const rateCell = (count, rate, before, answers) => rate === '' ? '<td>-</td>'
+    : `<td class="${Number(count) ? '' : 'zero'}"><b>${one(rate)}%</b><small>${escape(count)}/${escape(answers)}건</small>${before === '' ? '' : `<small>${report.previousMonth}월 ${one(before)}%</small>`}</td>`;
+  $('type-rates').hidden = false;
+  $('type-rates').innerHTML = `<h3>질문 유형별 · AI별 인용률과 언급률</h3>
+    <p class="note">인용률은 AI 답변 중 자사 웹사이트가 출처로 인용된 답변의 비율, 언급률은 답변 본문에 ${escape(terms.name)}이 언급된 답변의 비율입니다. 작은 글씨는 해당 답변 수/전체 답변 수입니다.</p>
+    <div class="type-grid">${report.typeRates.map(([kind, questions, rows]) => `<section><h4>${escape(kind)}<small>질문 ${questions}개</small></h4>
+      <table><thead><tr><th scope="col">AI</th><th scope="col">인용률</th><th scope="col">언급률</th></tr></thead><tbody>${rows.map(([channel, answers, cited, citeRate, citeBefore, mentioned, mentionRate, mentionBefore]) =>
+        `<tr class="${channel === '전체' ? 'all' : ''}"><th scope="row">${escape(channel)}</th>${rateCell(cited, citeRate, citeBefore, answers)}${rateCell(mentioned, mentionRate, mentionBefore, answers)}</tr>`).join('')}</tbody></table></section>`).join('')}</div>`;
+}
 const webEvidence = (report.webEvidence ?? []).filter(item =>
   item.image && item.question && item.platform && item.observedOn && (item.mentioned || item.citedUrl)
 );
@@ -416,6 +429,7 @@ if (report.editing) {
   each('.evidence-panel', node => [node.dataset.box, node.getAttribute('aria-label')]);
   add($('new-questions'), 'new-questions', '이번 달 새로 노출된 질문');
   add($('comparison')?.closest('article'), 'comparison', '전월과 이번 달 비교');
+  add($('type-rates'), 'type-rates', '질문 유형별 · AI별 인용률과 언급률');
   add($('competitors')?.closest('article'), 'competitors', terms.competitorsTitle);
   add($('cited'), 'cited', '현재 인용·언급되고 있는 질문');
   add($('gsc')?.closest('article'), 'gsc', '구글 검색 성과');

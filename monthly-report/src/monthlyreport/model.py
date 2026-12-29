@@ -17,6 +17,16 @@ SETUP_TITLES = ("이번 달 완료한 작업", "진행 중인 작업", "다음 �
 HOSPITAL = re.compile(r"병원|의원|클리닉|치과|한의원|외과|내과|안과|피부과")
 
 
+def _type_rates(rows: list[list[str]]) -> list[list[Any]]:
+    grouped: dict[str, list[Any]] = {}
+    for kind, channel, questions, *cells in rows:
+        entry = grouped.setdefault(kind, [kind, 0, []])
+        if channel == tables.ALL_CHANNELS:
+            entry[1] = int(tables.number(questions) or 0)
+        entry[2].append([channel, *cells])
+    return list(grouped.values())
+
+
 def terms(client: str, industry: str = "", grouped: bool = False) -> dict[str, Any]:
     """업종에 맞는 표현. 병원이 아닌 고객사에 '병원·환자·내원'이 남지 않게 합니다.
 
@@ -40,6 +50,7 @@ def terms(client: str, industry: str = "", grouped: bool = False) -> dict[str, A
                  "그룹마다 기준이 달라 서로 비교하지 않습니다.")
         rank = f"비교 그룹 안에서 {many}을 브랜드 언급 수 기준으로 비교한 순위입니다."
     return {
+        "name": name,
         "comparisonNote": f"{name}이 언급되거나 {content}가 인용된 응답 비율",
         "newQuestionsNote": f"전월에 노출되지 않았던 질문에서 {name}이 언급되거나 {content}가 인용됐습니다.",
         "competitorsTitle": competitors,
@@ -123,6 +134,8 @@ def build(data: dict[str, str]) -> dict[str, Any]:
         "summary": summary, "plans": plans, "remarks": str(data.get("remarks", "")).strip(), "aiMetrics": metrics,
         "newQuestions": [[topic, questions] for topic, questions in newly.items()],
         "channels": pairs("channels"), "categories": pairs("categories"),
+        # 질문 유형을 따로 정한 고객사만: [유형, 질문 수, [[채널, 답변 수, 인용 수, 인용률, 전월 인용률, 언급 수, 언급률, 전월 언급률]]]
+        "typeRates": _type_rates(rows["typeRates"]),
         "competitors": pairs("competitors", percent=True),
         # 경쟁 비교를 그룹으로 나눠 보는 고객사만: [그룹 이름, [구성]] 과 안내 문구
         "competitorGroups": [[row[0], row[1].split("|")] for row in rows["competitorGroups"]],

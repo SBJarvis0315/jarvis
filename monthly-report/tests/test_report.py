@@ -1066,3 +1066,39 @@ def test_every_percentage_keeps_one_decimal(full_work, tmp_path, monkeypatch):
                                         "plans": [["제목", "노출률 30% 달성", "노출률 30%"]]}, "쉬즈메디병원", "2026-11")
     assert prose["data"]["achievement"] == "노출률이 28.0%로 올랐습니다."
     assert tables.parse("plans", prose["data"]["plans"]) == [["제목", "노출률 30.0% 달성", "노출률 30.0%"]]
+
+
+# ── 고객사가 정한 질문 유형 ─────────────────────────────────────────
+def test_fixed_question_types_replace_soha_categories_and_split_the_two_rates():
+    before, after = analysis("2026-10-31", cited=60, mentioned=20), analysis("2026-11-30", cited=94, mentioned=40)
+    texts = [prompt["text"] for prompt in after["prompts"]]
+    custom = {"question_types": {"from": "2026-11", "types": {"정보형": texts[:40], "추천형": [" ".join(texts[40]) + " ", *texts[41:63]]}}}
+    result = sohamath.compute(before, after, period="2026-11", domain="shesmedi.co.kr", custom=custom)
+    rows = tables.parse("typeRates", result.data["typeRates"])
+    assert [row[0] for row in rows if row[1] == tables.ALL_CHANNELS] == ["정보형", "추천형", tables.UNTYPED]
+    whole = {row[0]: row for row in rows if row[1] == tables.ALL_CHANNELS}
+    # 앞에서부터 94개 답변이 인용, 40개가 언급입니다. 정보형은 질문 40개 × 채널 8개 = 답변 320개.
+    assert whole["정보형"][2:] == ["40", "320", "94", "29.4", "18.8", "40", "12.5", "6.3"]
+    assert whole["추천형"][2:6] == ["23", "184", "0", "0"]  # 띄어쓰기만 다른 질문은 같은 질문으로 봅니다
+    assert whole[tables.UNTYPED][2] == "1" and any("분류되지 않아" in note for note in result.warnings)
+    assert [row[1] for row in rows[:4]] == [tables.ALL_CHANNELS, "ChatGPT", "Claude", "Perplexity"]
+    assert {row[1] for row in tables.parse("prompts", result.data["prompts"])} == {"정보형", "추천형", tables.UNTYPED}
+    report = model.build({"client": "법무법인 가나", "period": "2026-11", **result.data})["report"]
+    assert [(kind, questions, len(cells)) for kind, questions, cells in report["typeRates"]] == [("정보형", 40, 9), ("추천형", 23, 9), (tables.UNTYPED, 1, 9)]
+
+    # 설정이 없거나 시작 월 전이면 기본 양식 그대로입니다.
+    plain = sohamath.compute(before, after, period="2026-11", domain="shesmedi.co.kr")
+    assert "typeRates" not in plain.data
+    custom["question_types"]["from"] = "2026-12"
+    assert "typeRates" not in sohamath.compute(before, after, period="2026-11", domain="shesmedi.co.kr", custom=custom).data
+
+
+def test_unreadable_sources_leave_the_citation_side_empty_in_type_rates():
+    after = analysis("2026-11-30", cited=10, mentioned=5)
+    after["prompts"][0]["answers"][0]["own_citations"] = None
+    after.pop("summary", None)
+    custom = {"question_types": {"types": {"정보형": [prompt["text"] for prompt in after["prompts"]]}}}
+    pairs = sohamath._dedupe(after)
+    sohamath._retype(after, custom["question_types"])
+    rows = sohamath.type_rates([], pairs, ["정보형"])
+    assert rows[0][4:7] == ["", "", ""] and rows[0][7] == "5"

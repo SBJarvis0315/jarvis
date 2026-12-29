@@ -35,17 +35,22 @@ COLUMNS: dict[str, tuple[int, int]] = {
     "upcomingPlan": (3, 3),
     "planning": (2, 4),
     "goals": (1, 5),
+    "typeRates": (10, 10),
 }
 
 #: 끝 열이 비어도 되는 표 → 꼭 있어야 하는 앞쪽 열 수
-REQUIRED: dict[str, int] = {"search": 3, "ga": 3, "gaChannels": 3, "prompts": 2, "plans": 1, "upcomingPlan": 1, "planning": 2, "goals": 1}
+REQUIRED: dict[str, int] = {"search": 3, "ga": 3, "gaChannels": 3, "prompts": 2, "plans": 1, "upcomingPlan": 1, "planning": 2, "goals": 1, "typeRates": 4}
 
 PROSE_FIELDS = ("achievement", "improvement", "next")
 NOTE_FIELDS = ("searchNote", "gaNote")
 #: 고객용 HTML 에 절대 넣지 않는 내부 필드
 INTERNAL_FIELDS = ("searchSource", "gaSource", "sohaSource", "industry", "briefFacts")
 
-SOHA_FIELDS = ("metrics", "prompts", "channels", "categories", "competitors", "soha")
+SOHA_FIELDS = ("metrics", "prompts", "channels", "categories", "competitors", "soha", "typeRates")
+#: 고객사가 정한 질문 유형(clients.json 의 question_types)에 없는 질문
+UNTYPED = "미분류"
+#: 유형별 표에서 채널을 합친 줄
+ALL_CHANNELS = "전체"
 #: 지표 이름 뒤에 비교 그룹을 붙일 때의 구분 기호(예: "브랜드 점유율 · 모니터링 그룹")
 GROUP_MARK = " · "
 METRIC_NAMES = ("질문 커버리지율", "브랜드 점유율", "브랜드 언급률", "우리 사이트 인용률", "브랜드 순위")
