@@ -1102,3 +1102,10 @@ def test_unreadable_sources_leave_the_citation_side_empty_in_type_rates():
     sohamath._retype(after, custom["question_types"])
     rows = sohamath.type_rates([], pairs, ["정보형"])
     assert rows[0][4:7] == ["", "", ""] and rows[0][7] == "5"
+
+
+def test_tracking_marks_added_by_ai_services_are_dropped_from_cited_links():
+    assert workspace._plain_link("https://daese.co.kr/?utm_source=chatgpt.com") == "https://daese.co.kr/"
+    assert workspace._plain_link("https://a.kr/post?id=3&utm_source=chatgpt.com&UTM_medium=x") == "https://a.kr/post?id=3"
+    assert workspace._plain_link("https://a.kr/글/?p=12") == "https://a.kr/글/?p=12"
+    assert workspace._plain_link("") == ""

@@ -80,8 +80,19 @@ def _evidence(items: list[dict[str, Any]], base: Path) -> tuple[str, dict[str, s
         image = (base / str(item["image"])).resolve()
         assets[image.name] = data_url(image)
         rows.append([item["channel"], item["question"], item["date"], image.name,
-                     "1" if item.get("mentioned") else "0", item.get("cited_url") or ""])
+                     "1" if item.get("mentioned") else "0", _plain_link(item.get("cited_url") or "")])
     return tables.serialize(rows, trim_tail=False), assets
+
+
+def _plain_link(url: str) -> str:
+    """AI 서비스가 인용 주소 뒤에 붙인 유입 표시(utm_source=chatgpt.com 등)를 뗀 글 주소."""
+    from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+    parts = urlsplit(url)
+    if not parts.query:
+        return url
+    kept = [(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True) if not key.lower().startswith("utm_")]
+    return urlunsplit(parts._replace(query=urlencode(kept)))
 
 
 def _mixup_notes(raw: dict[str, Any], settings: dict[str, Any]) -> list[str]:
